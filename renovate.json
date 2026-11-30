@@ -11,6 +11,12 @@
   },
   "packageRules": [
     {
+      "description": "Engine ranges define supported versions and should not be updated automatically.",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["engines"],
+      "enabled": false
+    },
+    {
       "description": "The peer range is the supported floor; raising it is a breaking change for users, so Renovate leaves it alone.",
       "matchDepTypes": ["peerDependencies"],
       "enabled": false
