@@ -47,36 +47,50 @@ function scope(run: FakeRun = {}) {
   return vitestRunScope(vitest, specs, modules, run.end);
 }
 
-const partial = (reason: string) => ({ partial: true, reason });
+const filtered = (reason: string) => ({ kind: "filtered", reason });
 
 describe("vitestRunScope", () => {
   it("full run", async () => {
-    expect(await scope()).toEqual({ partial: false });
+    expect(await scope()).toEqual({ kind: "full" });
   });
 
   it("an interrupted run", async () => {
-    expect(await scope({ end: "interrupted" })).toEqual(partial("the run was interrupted"));
+    expect(await scope({ end: "interrupted" })).toEqual(filtered("the run was interrupted"));
   });
 
   it("a failed run is still complete", async () => {
-    expect(await scope({ end: "failed" })).toEqual({ partial: false });
+    expect(await scope({ end: "failed" })).toEqual({ kind: "full" });
   });
 
   it.each([
     [{ watch: true }, "it runs in watch mode"],
     [{ project: ["en"] }, "the projects are filtered with --project"],
-    [{ shard: { index: 1, count: 2 } }, "the run is sharded"],
     [{ changed: true }, "--changed limits the run to changed files"],
     [{ related: ["src/a.ts"] }, "--related limits the run to related files"],
     [{ bail: 1 }, "bail stops the run early"],
     [{ tagsFilter: ["slow"] }, "the tags filter slow is set"],
   ])("config %j", async (config, reason) => {
-    expect(await scope({ config })).toEqual(partial(reason));
+    expect(await scope({ config })).toEqual(filtered(reason));
+  });
+
+  it.each([
+    [{ config: { shard: { index: 1, count: 2 }, project: ["en"] } }],
+    [{ config: { shard: { index: 1, count: 2 }, watch: true } }],
+    [{ config: { shard: { index: 1, count: 2 } }, end: "interrupted" as const }],
+  ])("a sharded run is blocked before any other signal: %j", async (run) => {
+    expect(await scope(run)).toEqual({ kind: "blocked", reason: "the run is sharded" });
+  });
+
+  it("a sharded run is blocked", async () => {
+    expect(await scope({ config: { shard: { index: 1, count: 2 } } })).toEqual({
+      kind: "blocked",
+      reason: "the run is sharded",
+    });
   });
 
   it("a test name pattern", async () => {
     expect(await scope({ pattern: /create/ })).toEqual(
-      partial("the test name filter /create/ is set"),
+      filtered("the test name filter /create/ is set"),
     );
   });
 
@@ -87,22 +101,24 @@ describe("vitestRunScope", () => {
     [{ testTagsFilter: ["x"] }],
   ])("a specification narrowed by %j", async (narrow) => {
     const specs = [{ moduleId: FILES[0]!, ...narrow }, { moduleId: FILES[1]! }];
-    expect(await scope({ specs })).toEqual(partial("only some tests in guides/a.test.ts run"));
+    expect(await scope({ specs })).toEqual(filtered("only some tests in guides/a.test.ts run"));
   });
 
   it("a module that failed to load", async () => {
     const modules = [{ moduleId: FILES[0]! }, { moduleId: FILES[1]!, errors: [new Error("x")] }];
-    expect(await scope({ modules })).toEqual(partial("guides/b.test.ts failed to load"));
+    expect(await scope({ modules })).toEqual(filtered("guides/b.test.ts failed to load"));
   });
 
   it("a module with .only", async () => {
     const modules = [{ moduleId: FILES[0]!, containsOnly: true }, { moduleId: FILES[1]! }];
-    expect(await scope({ modules })).toEqual(partial("guides/a.test.ts has a .only test or suite"));
+    expect(await scope({ modules })).toEqual(
+      filtered("guides/a.test.ts has a .only test or suite"),
+    );
   });
 
   it("a guide test file that did not run", async () => {
     expect(await scope({ specs: [{ moduleId: FILES[0]! }] })).toEqual(
-      partial("guides/b.test.ts did not run"),
+      filtered("guides/b.test.ts did not run"),
     );
   });
 
@@ -123,6 +139,6 @@ describe("vitestRunScope", () => {
         specs as TestSpecification[],
         modules as unknown as TestModule[],
       ),
-    ).toEqual({ partial: false });
+    ).toEqual({ kind: "full" });
   });
 });

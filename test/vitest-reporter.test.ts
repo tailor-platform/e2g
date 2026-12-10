@@ -75,7 +75,9 @@ function run(dir: string, extra: Record<string, string> = {}, args: string[] = [
 function watchFirstRun(dir: string, extra: Record<string, string> = {}): Promise<Run> {
   const child = vitest(dir, ["watch"], extra);
   return collect(child, (stderr) => {
-    if (stderr.includes("e2g: ")) child.kill();
+    // the summary that ends the reporter's work, so killing never cuts the writes short
+    if (/e2g: (wrote \d+ and deleted \d+ guide files|wrote no guide pages)/.test(stderr))
+      child.kill();
   });
 }
 
@@ -137,7 +139,7 @@ describe.concurrent("guidesReporter", { timeout: 180_000 }, () => {
     expect(ja).toContain("![テンプレートの選択画面](../../assets/ja/create-a-project/picker.svg)");
     expect(read(dir, "site/assets/en/create-a-project/picker.svg")).toMatch(/^<svg/);
     expect(JSON.parse(read(dir, "site/.e2g.json"))).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: [
         "docs/en/create-a-project.md",
         "docs/en/show-help.md",
@@ -145,6 +147,12 @@ describe.concurrent("guidesReporter", { timeout: 180_000 }, () => {
         "docs/ja/show-help.md",
       ],
       shots: ["assets/en/create-a-project/picker.svg", "assets/ja/create-a-project/picker.svg"],
+      tests: {
+        "docs/en/create-a-project.md": ["guides/create-a-project.test.ts > create a project"],
+        "docs/en/show-help.md": ["guides/show-help.test.ts > show help"],
+        "docs/ja/create-a-project.md": ["guides/create-a-project.test.ts > create a project"],
+        "docs/ja/show-help.md": ["guides/show-help.test.ts > show help"],
+      },
     });
   });
 
@@ -192,7 +200,12 @@ describe.concurrent("guidesReporter", { timeout: 180_000 }, () => {
     mkdirSync(join(dir, "site/docs"), { recursive: true });
     writeFileSync(
       join(dir, "site/.guides.json"),
-      JSON.stringify({ schemaVersion: 1, pages: ["docs/en/show-help.md"], shots: [] }),
+      JSON.stringify({
+        schemaVersion: 2,
+        pages: ["docs/en/show-help.md"],
+        shots: [],
+        tests: {},
+      }),
     );
     const result = await run(dir);
     expect(result.code).toBe(1);
@@ -203,59 +216,80 @@ describe.concurrent("guidesReporter", { timeout: 180_000 }, () => {
   });
 });
 
-// a full run, then stale pages, so a run that writes or prunes anything changes the snapshot
-async function staleProject(): Promise<{ dir: string; before: Snapshot }> {
+// a full run, then stale pages and a stale manifest entry, so a run shows what it writes and prunes
+async function staleProject(): Promise<string> {
   const dir = project();
   ok(await run(dir));
   for (const locale of ["en", "ja"])
     writeFileSync(join(dir, `site/docs/${locale}/create-a-project.md`), "stale");
-  return { dir, before: snapshot(dir) };
+  writeFileSync(join(dir, "site/docs/en/old.md"), "old");
+  const manifest = JSON.parse(read(dir, "site/.e2g.json"));
+  manifest.pages.push("docs/en/old.md");
+  writeFileSync(join(dir, "site/.e2g.json"), JSON.stringify(manifest));
+  return dir;
 }
 
 const PRUNE = { GUIDES_PRUNE: "1" };
 
-describe.concurrent("guidesReporter on a partial run", { timeout: 180_000 }, () => {
+// the run rewrote create-a-project in the locales that ran and deleted nothing
+function expectFiltered(dir: string, stderr: string, reason: string, locales = ["en", "ja"]) {
+  expect(stderr).toContain(
+    `e2g: wrote only pages whose tests all ran and pruned nothing, because ${reason}`,
+  );
+  for (const locale of ["en", "ja"])
+    expect(read(dir, `site/docs/${locale}/create-a-project.md`) === "stale", locale).toBe(
+      !locales.includes(locale),
+    );
+  expect(read(dir, "site/docs/en/old.md")).toBe("old");
+  expect(existsSync(join(dir, "site/docs/en/show-help.md"))).toBe(true);
+}
+
+describe.concurrent("guidesReporter on a filtered run", { timeout: 180_000 }, () => {
   it.each([
-    [["-t", "create"], "the test name filter /create/ is set"],
-    [["guides/create-a-project"], "guides/show-help.test.ts did not run"],
-    [["--project", "en"], "the projects are filtered with --project"],
-  ])("vitest run %j writes and deletes nothing", async (args, reason) => {
-    const { dir, before } = await staleProject();
-    const result = await run(dir, PRUNE, args);
+    [["-t", "create"], "the test name filter /create/ is set", ["en", "ja"]],
+    [["guides/create-a-project"], "guides/show-help.test.ts did not run", ["en", "ja"]],
+    [["--project", "en"], "the projects are filtered with --project", ["en"]],
+  ])(
+    "vitest run %j writes the pages whose tests ran and prunes nothing",
+    async (args, reason, locales) => {
+      const dir = await staleProject();
+      const result = await run(dir, PRUNE, args);
+      ok(result);
+      expectFiltered(dir, result.stderr, reason, locales);
+    },
+  );
+
+  it("a test name filter leaves the pages of the tests it skipped unwritten", async () => {
+    const dir = await staleProject();
+    writeFileSync(join(dir, "site/docs/en/show-help.md"), "kept");
+    const result = await run(dir, PRUNE, ["-t", "create"]);
     ok(result);
-    expect(result.stderr).toContain(`e2g: wrote no guide pages because ${reason}`);
-    expect(snapshot(dir)).toEqual(before);
+    expect(read(dir, "site/docs/en/show-help.md")).toBe("kept");
+    expect(result.stderr).toContain("e2g: did not write show-help/en");
   });
 
-  it("a .only test writes and deletes nothing", async () => {
-    const { dir, before } = await staleProject();
+  it("a .only test writes the pages whose tests ran and prunes nothing", async () => {
+    const dir = await staleProject();
     const file = "guides/create-a-project.test.ts";
     writeFileSync(join(dir, file), read(dir, file).replace("test(", "test.only("));
     // a local run: Vitest refuses .only on CI unless allowed
     const result = await run(dir, PRUNE, ["--allowOnly"]);
     ok(result);
-    expect(result.stderr).toContain(
-      `e2g: wrote no guide pages because ${file} has a .only test or suite`,
-    );
-    expect(snapshot(dir)).toEqual(before);
+    expectFiltered(dir, result.stderr, `${file} has a .only test or suite`);
   });
 
-  it("watch mode writes and deletes nothing", async () => {
-    const { dir, before } = await staleProject();
+  it("watch mode writes the pages whose tests ran and prunes nothing", async () => {
+    const dir = await staleProject();
     const result = await watchFirstRun(dir, PRUNE);
-    expect(result.stderr).toContain("e2g: wrote no guide pages because it runs in watch mode");
-    expect(snapshot(dir)).toEqual(before);
+    expectFiltered(dir, result.stderr, "it runs in watch mode");
   });
 
-  it("a guide file with a syntax error writes and deletes nothing", async () => {
-    const { dir, before } = await staleProject();
+  it("a guide file with a syntax error leaves the other pages written and prunes nothing", async () => {
+    const dir = await staleProject();
     writeFileSync(join(dir, "guides/show-help.test.ts"), "test(\n");
     const result = await run(dir, PRUNE);
     expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain(
-      "e2g: wrote no guide pages because guides/show-help.test.ts failed to load",
-    );
-    expect(snapshot(dir)).toEqual(before);
+    expectFiltered(dir, result.stderr, "guides/show-help.test.ts failed to load");
   });
 });
 

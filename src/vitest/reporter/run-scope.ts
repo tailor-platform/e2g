@@ -26,8 +26,9 @@ const hasOnly = (module: TestModule) =>
   (module as unknown as { task?: { containsOnly?: boolean } }).task?.containsOnly === true;
 
 /**
- * Decides whether the run covers only part of the guide projects' tests, so the reporter must not
- * write or delete pages. Everything comes from Vitest's resolved config and run state, not argv.
+ * Decides how much of the guide projects' tests the run covers. A run that may leave tests out is filtered,
+ * so it writes only pages whose tests all ran and prunes nothing. Everything comes from Vitest's resolved
+ * config and run state, not argv.
  */
 export async function vitestRunScope(
   vitest: Vitest,
@@ -35,7 +36,9 @@ export async function vitestRunScope(
   modules: readonly TestModule[],
   end: TestRunEndReason = "passed",
 ): Promise<RunScope> {
-  const partial = (reason: string): RunScope => ({ partial: true, reason });
+  const partial = (reason: string): RunScope => ({ kind: "filtered", reason });
+  // shards on other machines would each write a manifest that cannot be combined
+  if (vitest.config.shard) return { kind: "blocked", reason: "the run is sharded" };
   // a cancelled run (Ctrl+C, cancelCurrentRun) stops before every test has run
   if (end === "interrupted") return partial("the run was interrupted");
   const { config } = vitest;
@@ -43,7 +46,6 @@ export async function vitestRunScope(
   if (config.watch) return partial("it runs in watch mode");
   // Vitest resolves only the projects that pass the filter, so a guide project it left out is unknowable
   if (config.project.length > 0) return partial("the projects are filtered with --project");
-  if (config.shard) return partial("the run is sharded");
   if (config.changed) return partial("--changed limits the run to changed files");
   if (config.related?.length) return partial("--related limits the run to related files");
   if (config.bail) return partial("bail stops the run early");
@@ -68,5 +70,5 @@ export async function vitestRunScope(
     const missing = testFiles.find((f) => !ran.has(f));
     if (missing !== undefined) return partial(`${file(missing)} did not run`);
   }
-  return { partial: false };
+  return { kind: "full" };
 }

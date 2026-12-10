@@ -67,7 +67,7 @@ export function caseInsensitive(dir: string, fs: ProbeFs = nodeFs): boolean {
   }
 }
 
-export const EMPTY_MANIFEST: Manifest = { schemaVersion: 1, pages: [], shots: [] };
+export const EMPTY_MANIFEST: Manifest = { schemaVersion: 2, pages: [], shots: [], tests: {} };
 
 export function readFile(path: string): Buffer | null {
   try {
@@ -80,16 +80,25 @@ export function readFile(path: string): Buffer | null {
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((v) => typeof v === "string");
 
+const testsRecord = (value: unknown): value is Record<string, string[]> =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  Object.values(value).every(strings);
+
 export function parseManifest(data: Buffer): Manifest | null {
   try {
     const m = JSON.parse(data.toString("utf8")) as Partial<Manifest> | null;
-    if (m?.schemaVersion === 1 && strings(m.pages) && strings(m.shots))
-      return { schemaVersion: 1, pages: m.pages, shots: m.shots };
+    if (m?.schemaVersion === 2 && strings(m.pages) && strings(m.shots) && testsRecord(m.tests))
+      return { schemaVersion: 2, pages: m.pages, shots: m.shots, tests: m.tests };
   } catch {}
   return null;
 }
 
-/** `null` when the file exists but is not a version 1 manifest, so it must be left as it is. */
+const sortedKeys = <T>(record: Record<string, T>): Record<string, T> =>
+  Object.fromEntries(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+
+/** `null` when the file exists but is not a version 2 manifest, so it must be left as it is. */
 export function readManifest(path: string): Manifest | null {
   const data = readFile(path);
   return data ? parseManifest(data) : EMPTY_MANIFEST;
@@ -109,7 +118,8 @@ function writeAtomic(path: string, data: string | Buffer): void {
 }
 
 export function writeManifest(path: string, manifest: Manifest): void {
-  writeAtomic(path, `${JSON.stringify(manifest, null, 2)}\n`);
+  const data = { ...manifest, tests: sortedKeys(manifest.tests) };
+  writeAtomic(path, `${JSON.stringify(data, null, 2)}\n`);
 }
 
 // null when the directory is already gone, as after an earlier delete in the same directory
@@ -144,22 +154,40 @@ export function apply(ops: Op[], roots: string[]): void {
   for (const op of writes.filter(isPage)) writeAtomic(op.path, op.data);
 }
 
-function withWrites(manifest: Manifest, ops: Op[], manifestDir: string): Manifest {
+// A page may be written before the run ends, so until the plan's manifest lands, its record must hold every
+// test that built either version of it: a filtered run then rewrites it only after all of them ran.
+function unionTests(a: Manifest["tests"], b: Manifest["tests"]): Manifest["tests"] {
+  const tests: Manifest["tests"] = { ...a };
+  for (const [entry, keys] of Object.entries(b))
+    tests[entry] = [
+      ...new Set([...(Object.hasOwn(tests, entry) ? tests[entry]! : []), ...keys]),
+    ].sort();
+  return tests;
+}
+
+function withWrites(
+  manifest: Manifest,
+  ops: Op[],
+  manifestDir: string,
+  planned: Manifest | null,
+): Manifest {
   const writes = ops.filter((op): op is Write => op.op === "write");
   const merge = (old: string[], added: Write[]) =>
     [...new Set([...old, ...added.map((w) => relativePath(manifestDir, w.path))])].sort();
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     pages: merge(manifest.pages, writes.filter(isPage)),
     shots: merge(
       manifest.shots,
       writes.filter((w) => !isPage(w)),
     ),
+    tests: unionTests(manifest.tests, planned?.tests ?? {}),
   };
 }
 
 const sameEntries = (a: Manifest, b: Manifest) =>
-  JSON.stringify([a.pages, a.shots]) === JSON.stringify([b.pages, b.shots]);
+  JSON.stringify([a.pages, a.shots, sortedKeys(a.tests)]) ===
+  JSON.stringify([b.pages, b.shots, sortedKeys(b.tests)]);
 
 export interface Commit {
   ops: Op[];
@@ -176,7 +204,7 @@ export interface Commit {
  */
 export function commit({ ops, roots, manifestPath, previous, manifest }: Commit): void {
   if (manifestPath) {
-    const pending = withWrites(previous, ops, dirname(manifestPath));
+    const pending = withWrites(previous, ops, dirname(manifestPath), manifest);
     if (!sameEntries(pending, previous)) writeManifest(manifestPath, pending);
   }
   apply(ops, roots);

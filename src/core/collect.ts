@@ -22,6 +22,8 @@ export interface ExpectedTest {
   /** Every guideVariant in the order of the projects; empty when they set none. */
   variants: string[];
   file: string;
+  /** The titles of the test's describe blocks and the test, outermost first. */
+  titles: string[];
   line: number;
   column: number;
 }
@@ -52,6 +54,8 @@ export interface CollectedSvg {
 
 export type CollectedPage = Omit<Page<unknown>, "blocks"> & {
   blocks: Block<CollectedShot, CollectedSvg>[];
+  /** The keys of the tests that built the page, sorted, which the manifest records. */
+  tests: string[];
 };
 
 interface Collected {
@@ -256,6 +260,7 @@ function buildPage(
   const joined = joinVariants(id, taken);
   if (!("page" in joined)) return joined;
   const [first] = tests;
+  const keys = tests.map((t) => [files[0]!, ...t.titles].join(" > "));
   return {
     page: {
       slug: first!.slug,
@@ -263,6 +268,7 @@ function buildPage(
       meta: joined.page.meta,
       source: files[0]!,
       blocks: joined.page.blocks.map((b) => relativeTo(rootDir, b)),
+      tests: [...new Set(keys)].sort(),
     },
   };
 }

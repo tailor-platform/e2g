@@ -16,6 +16,7 @@ import {
   commit,
   type ProbeFs,
   readFile,
+  parseManifest,
   readManifest,
   writeManifest,
 } from "../src/core/io.js";
@@ -29,7 +30,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const empty = { schemaVersion: 1, pages: [], shots: [] };
+const empty = { schemaVersion: 2, pages: [], shots: [], tests: {} };
 
 describe("io", () => {
   it("a missing file reads as null", () => {
@@ -42,15 +43,49 @@ describe("io", () => {
 
   it("an unparsable manifest reads as null", () => {
     const path = join(dir, ".guides.json");
-    for (const text of ["{", '{"schemaVersion":2,"pages":[],"shots":[]}', '{"pages":[1]}']) {
+    for (const text of ["{", '{"schemaVersion":1,"pages":[],"shots":[]}', '{"pages":[1]}']) {
       writeFileSync(path, text);
       expect(readManifest(path)).toBeNull();
     }
   });
 
+  it("parses a version 2 manifest with its tests", () => {
+    const manifest = {
+      schemaVersion: 2,
+      pages: ["a.md"],
+      shots: [],
+      tests: { "a.md": ["t.spec.ts > a"] },
+    };
+    expect(parseManifest(Buffer.from(JSON.stringify(manifest)))).toEqual(manifest);
+  });
+
+  it("a version 1 manifest is unreadable", () => {
+    const v1 = { schemaVersion: 1, pages: [], shots: [] };
+    expect(parseManifest(Buffer.from(JSON.stringify(v1)))).toBeNull();
+  });
+
+  it("tests that are not string arrays make the manifest unreadable", () => {
+    for (const tests of [{ "a.md": [1] }, ["a.md"], null, "a.md"]) {
+      const m = { schemaVersion: 2, pages: [], shots: [], tests };
+      expect(parseManifest(Buffer.from(JSON.stringify(m))), JSON.stringify(tests)).toBeNull();
+    }
+  });
+
+  it("writes tests with sorted keys", () => {
+    const path = join(dir, ".guides.json");
+    writeManifest(path, {
+      schemaVersion: 2,
+      pages: ["a.md", "b.md"],
+      shots: [],
+      tests: { "b.md": ["b"], "a.md": ["a"] },
+    });
+    const text = readFileSync(path, "utf8");
+    expect(text.indexOf('"a.md": [')).toBeLessThan(text.indexOf('"b.md": ['));
+  });
+
   it("writes the manifest as indented JSON", () => {
     const path = join(dir, "docs/.guides.json");
-    const manifest = { schemaVersion: 1 as const, pages: ["en/a.md"], shots: [] };
+    const manifest = { schemaVersion: 2 as const, pages: ["en/a.md"], shots: [], tests: {} };
     writeManifest(path, manifest);
     expect(readFileSync(path, "utf8")).toBe(`${JSON.stringify(manifest, null, 2)}\n`);
     expect(readManifest(path)).toEqual(manifest);
@@ -121,27 +156,75 @@ describe("io", () => {
   it("with a failing shot write, the manifest lists the files about to be written", () => {
     const { docs, ops } = brokenShotDir();
     const manifestPath = join(docs, ".guides.json");
-    const previous = { schemaVersion: 1 as const, pages: ["en/old.md"], shots: [] };
-    const final = { schemaVersion: 1 as const, pages: ["en/intro.md"], shots: [] };
+    const previous = {
+      schemaVersion: 2 as const,
+      pages: ["en/old.md"],
+      shots: [],
+      tests: { "en/old.md": ["old.spec.ts > old"] },
+    };
+    const final = { schemaVersion: 2 as const, pages: ["en/intro.md"], shots: [], tests: {} };
     expect(() =>
       commit({ ops: [...ops], roots: [docs], manifestPath, previous, manifest: final }),
     ).toThrow();
     expect(readManifest(manifestPath)).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/intro.md", "en/old.md"],
       shots: ["../assets/en/intro/b.png", "../shots-ok/en/intro/a.png"],
+      tests: { "en/old.md": ["old.spec.ts > old"] },
     });
+  });
+
+  it("with a failing write, the manifest records both the old and the new tests of a page", () => {
+    const { docs, ops } = brokenShotDir();
+    const manifestPath = join(docs, ".guides.json");
+    const previous = {
+      schemaVersion: 2 as const,
+      pages: ["en/intro.md"],
+      shots: [],
+      tests: { "en/intro.md": ["a.spec.ts > a"] },
+    };
+    const final = {
+      schemaVersion: 2 as const,
+      pages: ["en/intro.md"],
+      shots: [],
+      tests: { "en/intro.md": ["a.spec.ts > a", "b.spec.ts > b"] },
+    };
+    expect(() =>
+      commit({ ops: [...ops], roots: [docs], manifestPath, previous, manifest: final }),
+    ).toThrow();
+    expect(readManifest(manifestPath)?.tests).toEqual({
+      "en/intro.md": ["a.spec.ts > a", "b.spec.ts > b"],
+    });
+  });
+
+  it("commit records tests for a page named like an object property", () => {
+    const docs = join(dir, "docs");
+    const manifestPath = join(docs, ".guides.json");
+    const final = {
+      schemaVersion: 2 as const,
+      pages: ["constructor"],
+      shots: [],
+      tests: { constructor: ["a.spec.ts > a"] },
+    };
+    commit({
+      ops: [{ op: "write", path: join(docs, "constructor"), data: "page" }],
+      roots: [docs],
+      manifestPath,
+      previous: { schemaVersion: 2, pages: [], shots: [], tests: {} },
+      manifest: final,
+    });
+    expect(readManifest(manifestPath)).toEqual(final);
   });
 
   it("commit ends with the plan's manifest", () => {
     const docs = join(dir, "docs");
     const manifestPath = join(docs, ".guides.json");
-    const final = { schemaVersion: 1 as const, pages: ["en/intro.md"], shots: [] };
+    const final = { schemaVersion: 2 as const, pages: ["en/intro.md"], shots: [], tests: {} };
     commit({
       ops: [{ op: "write", path: join(docs, "en/intro.md"), data: "page" }],
       roots: [docs],
       manifestPath,
-      previous: { schemaVersion: 1, pages: ["en/old.md"], shots: [] },
+      previous: { schemaVersion: 2, pages: ["en/old.md"], shots: [], tests: {} },
       manifest: final,
     });
     expect(readManifest(manifestPath)).toEqual(final);
@@ -167,14 +250,25 @@ describe("foreignPaths", () => {
   it("lists what the other parseable manifests in the directory own", () => {
     const docs = join(dir, "docs");
     mkdirSync(docs);
-    writeManifest(join(docs, ".e2g.json"), { schemaVersion: 1, pages: ["en/own.md"], shots: [] });
+    writeManifest(join(docs, ".e2g.json"), {
+      schemaVersion: 2,
+      pages: ["en/own.md"],
+      shots: [],
+      tests: {},
+    });
     writeManifest(join(docs, ".guides.json"), {
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/other.md"],
       shots: ["../assets/en/other/a.png"],
+      tests: {},
     });
     writeFileSync(join(docs, "broken.json"), "{ not json");
-    const manifestLike = JSON.stringify({ schemaVersion: 1, pages: ["x.md"], shots: [] });
+    const manifestLike = JSON.stringify({
+      schemaVersion: 2,
+      pages: ["x.md"],
+      shots: [],
+      tests: {},
+    });
     writeFileSync(join(docs, "page.md"), manifestLike);
     expect(foreignPaths(join(docs, ".e2g.json"), false)).toEqual(
       new Set([join(docs, "en/other.md"), join(dir, "assets/en/other/a.png")]),
@@ -182,13 +276,23 @@ describe("foreignPaths", () => {
   });
 
   it("treats its own manifest under another spelling as its own on a case-insensitive file system", () => {
-    writeManifest(join(dir, ".cli.json"), { schemaVersion: 1, pages: ["own.md"], shots: [] });
+    writeManifest(join(dir, ".cli.json"), {
+      schemaVersion: 2,
+      pages: ["own.md"],
+      shots: [],
+      tests: {},
+    });
     expect(foreignPaths(join(dir, ".CLI.json"), true)).toEqual(new Set());
     expect(foreignPaths(join(dir, ".CLI.json"), false)).toEqual(new Set([join(dir, "own.md")]));
   });
 
   it("recognizes an upper-case JSON extension only on a case-insensitive file system", () => {
-    writeManifest(join(dir, ".CLI.JSON"), { schemaVersion: 1, pages: ["own.md"], shots: [] });
+    writeManifest(join(dir, ".CLI.JSON"), {
+      schemaVersion: 2,
+      pages: ["own.md"],
+      shots: [],
+      tests: {},
+    });
     expect(foreignPaths(join(dir, ".e2g.json"), true)).toEqual(new Set([join(dir, "own.md")]));
     expect(foreignPaths(join(dir, ".e2g.json"), false)).toEqual(new Set());
   });
@@ -276,6 +380,7 @@ describe("writeGuides", () => {
           locales: ["en"],
           variants: [],
           file: join(dir, "intro.test.ts"),
+          titles: ["intro"],
           line: 1,
           column: 1,
         },
@@ -296,7 +401,7 @@ describe("writeGuides", () => {
           },
         ],
       ]),
-      scope: { partial: false },
+      scope: { kind: "full" },
       output: { path, render: () => "page\n" },
       shots: { dir: "docs/assets" },
       manifest: "docs/.guides.json",
@@ -313,9 +418,10 @@ describe("writeGuides", () => {
     writeFileSync(old, "old");
     const manifestPath = join(dir, "docs", ".guides.json");
     writeManifest(manifestPath, {
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["../important.txt", "en/old.md"],
       shots: [],
+      tests: {},
     });
     const log: string[] = [];
     expect(run(true, log)).toBe(false);
@@ -325,9 +431,10 @@ describe("writeGuides", () => {
       `ignored ../important.txt in ${manifestPath}: it is outside ${join(dir, "docs")}`,
     );
     expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/intro.md"],
       shots: [],
+      tests: { "en/intro.md": ["intro.test.ts > intro"] },
     });
   });
 
@@ -346,9 +453,10 @@ describe("writeGuides", () => {
     const old = join(dir, "docs", "en", "old.md");
     writeFileSync(old, "old");
     writeManifest(join(dir, "docs", ".guides.json"), {
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/old.md"],
       shots: [],
+      tests: {},
     });
     const log: string[] = [];
     run(true, log);

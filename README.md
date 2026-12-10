@@ -31,7 +31,7 @@ flowchart LR
   C --> D["Pages in your format<br/>+ PNGs + manifest"]
 ```
 
-A guide is an ordinary Playwright test. Mark it with `guidePage()`, and use the `guide` fixture: wrap the steps you want to publish in `guide.step`, take screenshots with `guide.shot` and add paragraphs with `guide.say`. A separate guides config runs those tests once per locale, and a reporter turns each passing guide into a page and PNGs in your docs folder. Pages are only written from runs where the whole guide passed, so a broken or partial run never overwrites good docs.
+A guide is an ordinary Playwright test. Mark it with `guidePage()`, and use the `guide` fixture: wrap the steps you want to publish in `guide.step`, take screenshots with `guide.shot` and add paragraphs with `guide.say`. A separate guides config runs those tests once per locale, and a reporter turns each passing guide into a page and PNGs in your docs folder. A page is only written when every test that builds it passed, so a broken or filtered run never overwrites good docs, and only a run of every guide deletes pages.
 
 ## Contents
 
@@ -141,7 +141,7 @@ The two PNGs land in `docs/assets/guides/en/invite-a-teammate/`, the button outl
 - **A stable clock.** Guide runs freeze `Date.now()` before the first page opens in tests whose `test` comes from `guideTest` (directly or merged), so "5 minutes ago" and today's date do not change every image.
 - **Reports point at your code.** A failing `guide.step` is reported at the line that called it, not inside this package.
 - **Screenshot comparison that ignores rendering noise.** A new PNG that differs from the committed one only by anti-aliasing is not written, so reruns do not churn your git history.
-- **Safe writes and pruning.** Pages come only from fully passing, full runs. Files are written atomically, and deletion is limited to files the reporter wrote before, as listed in a manifest.
+- **Safe writes and pruning.** A page is written only when every test that builds it passed. Filter a run with `-g` or a file to rewrite just the guides you fixed; only a run of every guide deletes pages. Files are written atomically, and deletion is limited to files the reporter wrote before, as listed in a manifest.
 - **Your format.** The reporter knows nothing about Markdown or front matter. You give it `path()` and `render()`; a small `blocksToMarkdown` helper covers the common case.
 - **Free in normal runs.** Without `guideLocale`, `guide.step` is `test.step`, the clock runs, and `guide.say` and `guide.shot` attach nothing and touch no browser.
 
@@ -550,9 +550,9 @@ export const rendered = await renderTerminal("\x1b[32mdone\x1b[0m\r\n", {
 });
 ```
 
-### Partial runs
+### Filtered runs
 
-As with the browser guides, a run that may not include every guide writes nothing and deletes nothing, so a filtered or interrupted run cannot overwrite good docs. Under Vitest these are partial runs: a test name or tag filter, a file filter that skips a guide, `.only`, `--project`, `--changed`, `--related`, `--shard`, watch mode, `bail`, a cancelled run, and errors outside the tests. The reporter logs a line that says why.
+As with the browser guides, a run that may not include every guide writes only the pages whose tests all ran, and deletes nothing. Under Vitest these are filtered runs: a test name or tag filter, a file filter that skips a guide, `.only`, `--project`, `--changed`, `--related`, watch mode, `bail`, a cancelled run, and errors outside the tests. A test a filter skips leaves its page unwritten. A sharded run writes and deletes nothing. The reporter logs a line that says why.
 
 The example in [`examples/cli`](examples/cli) is a runnable setup: `pnpm example:cli`.
 
@@ -722,9 +722,9 @@ A context you create yourself with `browser.newContext()` is not frozen. To shoo
 
 ### The guides config
 
-- **`grep: /@guide/` on each locale project**, exactly: no flags, not an array, no `grepInvert`. Any other `grep` may leave guides out, so the run is treated as partial and writes nothing. Only projects with `guideLocale` are checked, so a setup project needs no `grep`; a top-level `grep` would apply to it too and filter out its tests.
+- **`grep: /@guide/` on each locale project**, exactly: no flags, not an array, no `grepInvert`. Any other `grep` may leave guides out, so the run is treated as [filtered](#filtered-runs) and prunes nothing. Only projects with `guideLocale` are checked, so a setup project needs no `grep`; a top-level `grep` would apply to it too and filter out its tests.
 - **One project per locale**, each with its own `guideLocale`, or one per locale and [variant](#responsive-screenshots). Its other `use` options (`locale`, `timezoneId`, a browser, a device) apply as usual. The pages expected are every `@guide` test's slug in every locale.
-- **`forbidOnly: true`**, required. A reporter cannot see `.only`, so without it the run is treated as partial and writes nothing (`wrote no guide pages because forbidOnly is off, so a .only run cannot be ruled out`).
+- **`forbidOnly: true`**, required to prune. A reporter cannot see `.only`, so without it the run is treated as [filtered](#filtered-runs) and prunes nothing (`wrote only pages whose tests all ran and pruned nothing, because forbidOnly is off, so a .only run cannot be ruled out`).
 - **Share the rest with your e2e config.** Reuse its `testDir`, `webServer`, `use` and setup projects (including `storageState`) so guides see the app your tests see.
 - **Keep the reporter out of your normal config.** There it finds no project with `guideLocale` and writes nothing (`wrote no guide pages because no project sets use.guideLocale`). Your e2e config needs nothing from this library, and its reports stay free of screenshots.
 
@@ -880,7 +880,8 @@ interface MarkdownOptions {
 
 | Situation                                                                                                                                                                                   | Result                                                                                                                                                                           |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The run may not include every guide ([signals](#partial-runs))                                                                                                                              | Nothing is written or deleted. One line says why.                                                                                                                                |
+| The run is sharded, repeated, or not a plain `playwright test` run ([signals](#filtered-runs))                                                                                              | Nothing is written or deleted. One line says why.                                                                                                                                |
+| The run may not include every guide ([signals](#filtered-runs))                                                                                                                             | Only pages whose tests all ran are written, checked against the tests the manifest recorded for each page. Nothing is deleted. One line says why.                                |
 | No project sets `guideLocale`                                                                                                                                                               | Nothing is written or deleted. One line says so.                                                                                                                                 |
 | Two projects set the same `guideLocale` (and `guideVariant`), only some guide projects set `guideVariant`, or a locale lacks a project for a variant                                        | The run fails; nothing is written.                                                                                                                                               |
 | The variants of a page differ in `meta`, steps, paragraphs, shot names or `alt`s                                                                                                            | The run fails; nothing is written or deleted.                                                                                                                                    |
@@ -889,21 +890,21 @@ interface MarkdownOptions {
 | A step's shot has no image, as when `guideShots` is off                                                                                                                                     | That page and its shots are not written. One line says to run with `guideShots` on.                                                                                              |
 | A locale project ran none of the guide's tests, as with `--project en`                                                                                                                      | That locale's page is not written. The other locales' pages are.                                                                                                                 |
 | A variant's project ran none of the guide's tests, or one of its tests failed                                                                                                               | That locale's page is not written, since it would miss the variant's images.                                                                                                     |
-| Every test of the page passed, including on retry (the last attempt counts)                                                                                                                 | The page and its shots are written, and their paths added to the manifest.                                                                                                       |
+| Every test of the page passed, including on retry (the last attempt counts)                                                                                                                 | The page and its shots are written, and their paths and the page's tests added to the manifest.                                                                                  |
 | A page's text or a PNG's bytes did not change, or the PNG only differs by rendering noise                                                                                                   | That file is left as it is.                                                                                                                                                      |
 | `prune` is on and every page was written                                                                                                                                                    | Files in the manifest that this run did not produce are deleted, along with directories left empty under the manifest's directory. The manifest is replaced by this run's files. |
 | `prune` is on but a page was not written, or no guide was found                                                                                                                             | Nothing is deleted. One line says why.                                                                                                                                           |
 | `prune` is off                                                                                                                                                                              | Nothing is deleted. The manifest only gains entries.                                                                                                                             |
-| The manifest exists but is not valid JSON or not version 1                                                                                                                                  | The manifest is left as it is and nothing is deleted. Pages are still written, but not recorded. One line says to fix or delete it.                                              |
+| The manifest exists but is not valid JSON or not version 2                                                                                                                                  | The manifest is left as it is and nothing is deleted. Pages are still written, but not recorded. One line says to fix or delete it.                                              |
 | A page, screenshot or screen SVG would be written outside the manifest's directory                                                                                                          | The run fails; nothing is written or deleted. One line names the page and the path, and says to put the manifest in the top folder of the generated files.                       |
 | A manifest entry points outside the manifest's directory                                                                                                                                    | That entry is never deleted and is dropped from the manifest. One line names it. The other entries are used as usual.                                                            |
 
-The manifest is the only list of files the reporter may delete, so hand-written pages next to generated ones are safe. Its paths are relative to the manifest's directory and use `/` on every OS. With only the invite guide, it reads:
+The manifest is the only list of files the reporter may delete, so hand-written pages next to generated ones are safe. Its paths are relative to the manifest's directory and use `/` on every OS. `tests` lists, for each page, the tests that built it (spec file, `describe` titles and test title), which a [filtered run](#filtered-runs) checks before it rewrites the page. With only the invite guide, it reads:
 
 <!-- prettier-ignore -->
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "pages": [
     "en/guides/invite-a-teammate.md",
     "ja/guides/invite-a-teammate.md"
@@ -913,22 +914,29 @@ The manifest is the only list of files the reporter may delete, so hand-written 
     "assets/guides/en/invite-a-teammate/invite-dialog.png",
     "assets/guides/ja/invite-a-teammate/invite-button.png",
     "assets/guides/ja/invite-a-teammate/invite-dialog.png"
-  ]
+  ],
+  "tests": {
+    "en/guides/invite-a-teammate.md": ["invite.spec.ts > invite by email"],
+    "ja/guides/invite-a-teammate.md": ["invite.spec.ts > invite by email"]
+  }
 }
 ```
 
 Writes happen in this order: the manifest gains every file about to be written, then stale files are deleted, then shots are written, then pages, then the final manifest. Each file is written to a temporary file and renamed into place. A run that crashes part way leaves each file either old or new, never half written, and every new file listed in the manifest.
 
-### Partial runs
+### Filtered runs
 
-The reporter writes nothing when the run may not include every guide:
+A run that may leave guides out is filtered: it writes only the pages whose tests all ran and passed, and deletes nothing. Use one to rewrite just the guides you fixed:
+
+```sh
+npx playwright test -c playwright.guides.config.ts               # fails on the guides that broke
+npx playwright test -c playwright.guides.config.ts --last-failed # after fixing them, rewrites only those
+```
+
+Since the reporter cannot see the tests a filter left out, it compares each page with the tests the manifest recorded for it on the last run that wrote it. A page whose recorded tests did not all run is not written, and one line names the tests left out. Only a run that is not filtered records a page's tests, so a page the manifest has no record of, such as the page of a new guide, waits for one. Pages left over from removed guides are deleted by the next run of every guide with `prune` on.
 
 | Signal                                              | Example                                                                         |
 | --------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Sharding                                            | `--shard 1/2`                                                                   |
-| Repeats                                             | `--repeat-each 3`                                                               |
-| UI mode or an editor extension (the test server)    | `--ui`, VS Code                                                                 |
-| Not started by `playwright test`                    | a programmatic run                                                              |
 | The run may stop early                              | `-x`, `--max-failures`, `maxFailures` in config                                 |
 | A test filter option on the command line            | `-g`, `--grep-invert`, `--last-failed`, `--only-changed`, `--test-list`         |
 | A file or location filter on the command line       | `tests/invite.spec.ts`, `invite`, `invite.spec.ts:12`, `-2` (a negative number) |
@@ -937,7 +945,16 @@ The reporter writes nothing when the run may not include every guide:
 | An error outside the tests                          | a spec file that fails to load                                                  |
 | `forbidOnly` is not `true`                          | `forbidOnly: !!process.env.CI`, run locally                                     |
 
-`--project` is not a partial run: the selected locales' pages are written, and the others' are not written and block `prune`, as in the table above.
+These runs write and delete nothing at all:
+
+| Signal                                           | Example            |
+| ------------------------------------------------ | ------------------ |
+| Sharding                                         | `--shard 1/2`      |
+| Repeats                                          | `--repeat-each 3`  |
+| UI mode or an editor extension (the test server) | `--ui`, VS Code    |
+| Not started by `playwright test`                 | a programmatic run |
+
+`--project` is not a filtered run: the selected locales' pages are written, and the others' are not written and block `prune`, as in the table above.
 
 ## Recipes
 
@@ -1162,11 +1179,11 @@ guideShot: {
 - **`guide` opens a page.** It depends on the `page` fixture, so a test that asks for `guide` always gets a page, even if it only calls `guide.say`.
 - **Keep `output` imports light.** Workers load the config file too, so whatever `guides-output.ts` imports is loaded by every worker. Avoid importing a docs site build or a Markdown toolchain there.
 - **Attachments reach other reporters.** Shots are ordinary step attachments, so an html or blob reporter in the guides config stores them too. Your normal config attaches nothing.
-- **`.only` cannot be detected by a reporter.** A `.only` makes the guides outside it look absent, so the guides config requires `forbidOnly: true`.
+- **`.only` cannot be detected by a reporter.** A `.only` makes the guides outside it look absent, so pruning requires `forbidOnly: true`.
 - **A caught error does not remove a step.** If the test catches an error thrown inside a `guide.step` and still passes, that step stays in the page.
 - **`hide` sets each element's inline `display`.** It works under a strict CSP and inside shadow roots and frames, and puts the old value back after the shot, but a page rule with `display: ... !important` wins over it. Hide such an element with `style` instead.
 - **PNG only.** Screenshots are compared pixel by pixel to ignore rendering noise, which lossy formats would defeat. `type` and `quality` cannot be set.
-- **No sharding or merged reports.** A sharded run is partial and writes nothing; generate the docs in a single run.
+- **No sharding or merged reports.** A sharded run writes nothing; generate the docs in a single run, or rewrite the guides you fixed with a [filtered run](#filtered-runs).
 
 ## Contributing
 

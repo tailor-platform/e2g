@@ -15,6 +15,7 @@ import { writeGuides } from "../../core/write.js";
 import type { GuideOutput, PageInfo, RunScope } from "../../core/types.js";
 import { META_KEY, type GuideMeta } from "../protocol.js";
 import { isGuideProject, vitestRunScope } from "./run-scope.js";
+import { narrowest } from "../../core/scope.js";
 
 export type { GuideOutput, PageInfo } from "../../core/types.js";
 export type { Page } from "../../types.js";
@@ -48,6 +49,13 @@ function* testsOf(modules: ReadonlyArray<TestModule>): Generator<[TestCase, Guid
       const guide = test.meta()[META_KEY];
       if (guide) yield [test, guide];
     }
+}
+
+function titlesOf(test: TestCase): string[] {
+  const titles = [test.name];
+  for (let parent = test.parent; parent.type === "suite"; parent = parent.parent)
+    titles.unshift(parent.name);
+  return titles;
 }
 
 function outcome(test: TestCase, guide: GuideMeta, locale: string): TestOutcome {
@@ -93,15 +101,18 @@ class GuidesReporter implements Reporter {
   }
 
   // the one place that decides whether this run may write
-  #scope(
+  async #scope(
     vitest: Vitest,
     testModules: ReadonlyArray<TestModule>,
     unhandledErrors: ReadonlyArray<SerializedError>,
     reason: TestRunEndReason,
-  ): Promise<RunScope> | RunScope {
-    if (unhandledErrors.length > 0)
-      return { partial: true, reason: "Vitest reported an error outside the tests" };
-    return vitestRunScope(vitest, this.#specifications, testModules, reason);
+  ): Promise<RunScope> {
+    const scope = await vitestRunScope(vitest, this.#specifications, testModules, reason);
+    if (unhandledErrors.length === 0) return scope;
+    return narrowest([
+      scope,
+      { kind: "filtered", reason: "Vitest reported an error outside the tests" },
+    ]);
   }
 
   /** @returns whether the guides have errors that fail the run */
@@ -125,6 +136,7 @@ class GuidesReporter implements Reporter {
         locales,
         variants: [],
         file: real(test.module.moduleId),
+        titles: titlesOf(test),
         line: test.location?.line ?? 0,
         column: test.location?.column ?? 0,
       });
