@@ -75,7 +75,9 @@ function run(dir: string, extra: Record<string, string> = {}, args: string[] = [
 function watchFirstRun(dir: string, extra: Record<string, string> = {}): Promise<Run> {
   const child = vitest(dir, ["watch"], extra);
   return collect(child, (stderr) => {
-    if (stderr.includes("e2g: ")) child.kill();
+    // the summary that ends the reporter's work, so killing never cuts the writes short
+    if (/e2g: (wrote \d+ and deleted \d+ guide files|wrote no guide pages)/.test(stderr))
+      child.kill();
   });
 }
 

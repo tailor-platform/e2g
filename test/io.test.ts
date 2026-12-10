@@ -197,6 +197,25 @@ describe("io", () => {
     });
   });
 
+  it("commit records tests for a page named like an object property", () => {
+    const docs = join(dir, "docs");
+    const manifestPath = join(docs, ".guides.json");
+    const final = {
+      schemaVersion: 2 as const,
+      pages: ["constructor"],
+      shots: [],
+      tests: { constructor: ["a.spec.ts > a"] },
+    };
+    commit({
+      ops: [{ op: "write", path: join(docs, "constructor"), data: "page" }],
+      roots: [docs],
+      manifestPath,
+      previous: { schemaVersion: 2, pages: [], shots: [], tests: {} },
+      manifest: final,
+    });
+    expect(readManifest(manifestPath)).toEqual(final);
+  });
+
   it("commit ends with the plan's manifest", () => {
     const docs = join(dir, "docs");
     const manifestPath = join(docs, ".guides.json");

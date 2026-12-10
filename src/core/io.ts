@@ -159,7 +159,9 @@ export function apply(ops: Op[], roots: string[]): void {
 function unionTests(a: Manifest["tests"], b: Manifest["tests"]): Manifest["tests"] {
   const tests: Manifest["tests"] = { ...a };
   for (const [entry, keys] of Object.entries(b))
-    tests[entry] = [...new Set([...(tests[entry] ?? []), ...keys])].sort();
+    tests[entry] = [
+      ...new Set([...(Object.hasOwn(tests, entry) ? tests[entry]! : []), ...keys]),
+    ].sort();
   return tests;
 }
 
