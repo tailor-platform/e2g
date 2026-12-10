@@ -80,7 +80,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@changesets/changelog-github": "1.0.1",
-    "@changesets/cli": "3.0.3",
+    "@changesets/cli": "3.1.0",
     "@lydell/node-pty": "1.2.0-beta.18",
     "@playwright/test": "1.65.1",
     "@types/node": "26.6.11",
