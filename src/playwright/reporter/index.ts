@@ -15,6 +15,7 @@ import type { ExpectedTest, TestOutcome } from "../../core/collect.js";
 import { real } from "../../core/real.js";
 import { readSteps } from "./read-steps.js";
 import { runScope, type RunScope } from "./run-scope.js";
+import { narrowest } from "../../core/scope.js";
 import { sameScreen } from "../../core/same-screen.js";
 import { writeGuides, type ShotPath } from "../../core/write.js";
 import type { GuideOutput, PageInfo } from "../../core/types.js";
@@ -155,9 +156,7 @@ export default class GuidesReporter implements Reporter {
       const selected = projects.filter((p) =>
         config.filteredProjects.some((f) => f.name === p.name),
       );
-      const scope = selected.map((p) => runScope(config, p)).find((s) => s.partial) ?? {
-        partial: false,
-      };
+      const scope = narrowest(selected.map((p) => runScope(config, p)));
       const expected: ExpectedTest[] = [];
       const tests = new Map<string, GuideTest>();
       for (const project of selected) {
@@ -175,6 +174,8 @@ export default class GuidesReporter implements Reporter {
             locales,
             variants,
             file: real(file),
+            // the root, project and file suites come first
+            titles: test.titlePath().slice(3),
             line,
             column,
           });
@@ -221,10 +222,12 @@ export default class GuidesReporter implements Reporter {
 
   /** @returns whether the guides have errors that fail the run */
   #write({ config, scope: testScope, expected }: Run): boolean {
-    const scope: RunScope =
-      this.#outsideError && !testScope.partial
-        ? { partial: true, reason: "Playwright reported an error outside the tests" }
-        : testScope;
+    const scope: RunScope = this.#outsideError
+      ? narrowest([
+          testScope,
+          { kind: "filtered", reason: "Playwright reported an error outside the tests" },
+        ])
+      : testScope;
     const options = this.#options;
     return writeGuides({
       base: config.configFile ? dirname(config.configFile) : config.rootDir,

@@ -102,25 +102,27 @@ function fromTestServer(config: FullConfig): boolean {
 }
 
 /**
- * Decides whether the run covers only part of a guide project's tests, so the reporter must not write
- * or delete pages. `test.only` is not detectable from a reporter, so a run counts as full only when
- * `config.forbidOnly` rules it out.
+ * Decides how much of a guide project's tests the run covers. A run that may leave tests out is filtered,
+ * so it writes only pages whose tests all ran and prunes nothing. `test.only` is not detectable from a
+ * reporter, so a run counts as full only when `config.forbidOnly` rules it out.
  */
 export function runScope(config: FullConfig, project: FullProject): RunScope {
-  const partial = (reason: string): RunScope => ({ partial: true, reason });
-  if (config.shard) return partial("the run is sharded");
+  const blocked = (reason: string): RunScope => ({ kind: "blocked", reason });
+  const filtered = (reason: string): RunScope => ({ kind: "filtered", reason });
+  // shards on other machines would each write a manifest that cannot be combined
+  if (config.shard) return blocked("the run is sharded");
   // each repeat is its own test with the same annotation, so its blocks would appear repeatEach times
-  if (project.repeatEach > 1) return partial(`tests repeat ${project.repeatEach} times`);
-  if (fromTestServer(config)) return partial("it runs from the test server (UI mode or an editor)");
+  if (project.repeatEach > 1) return blocked(`tests repeat ${project.repeatEach} times`);
+  if (fromTestServer(config)) return blocked("it runs from the test server (UI mode or an editor)");
   const start = config.argv.indexOf("test");
-  if (start < 0) return partial('it was not started by "playwright test"');
-  if (config.maxFailures > 0) return partial("maxFailures stops the run early");
+  if (start < 0) return blocked('it was not started by "playwright test"');
+  if (config.maxFailures > 0) return filtered("maxFailures stops the run early");
   const cli = cliFilter(beforeSeparator(config.argv.slice(start + 1)));
-  if (cli) return partial(cli);
+  if (cli) return filtered(cli);
   // a guide config runs only the guide tests, so any other grep may leave some of them out
   if (!isGuideGrep(project.grep))
-    return partial(`project "${project.name}" does not set grep: /@guide/`);
-  if (project.grepInvert) return partial(`project "${project.name}" sets grepInvert`);
-  if (!config.forbidOnly) return partial("forbidOnly is off, so a .only run cannot be ruled out");
-  return { partial: false };
+    return filtered(`project "${project.name}" does not set grep: /@guide/`);
+  if (project.grepInvert) return filtered(`project "${project.name}" sets grepInvert`);
+  if (!config.forbidOnly) return filtered("forbidOnly is off, so a .only run cannot be ruled out");
+  return { kind: "full" };
 }

@@ -73,6 +73,7 @@ function run(
 
 const NO_SHOTS = { GUIDES_SHOTS: "0" };
 const PRUNE = { GUIDES_PRUNE: "1" };
+const FILTERED = "e2g: wrote only pages whose tests all ran and pruned nothing, because ";
 
 const FILES = [
   "site/docs/en/menu.md",
@@ -154,7 +155,7 @@ describe.concurrent("GuidesReporter", { timeout: 120_000 }, () => {
     expect(read(dir, "site/.guides.json")).toBe(
       `${JSON.stringify(
         {
-          schemaVersion: 1,
+          schemaVersion: 2,
           pages: [
             "docs/en/menu.md",
             "docs/en/settings.md",
@@ -167,6 +168,12 @@ describe.concurrent("GuidesReporter", { timeout: 120_000 }, () => {
             "assets/ja/menu/menu.png",
             "assets/ja/settings/settings.png",
           ],
+          tests: {
+            "docs/en/menu.md": ["menu.spec.ts > open the menu"],
+            "docs/en/settings.md": ["settings.spec.ts > open settings"],
+            "docs/ja/menu.md": ["menu.spec.ts > open the menu"],
+            "docs/ja/settings.md": ["settings.spec.ts > open settings"],
+          },
         },
         null,
         2,
@@ -189,15 +196,13 @@ describe.concurrent("GuidesReporter", { timeout: 120_000 }, () => {
     expect(existsSync(join(dir, "site/docs/en/menu.md"))).toBe(true);
   });
 
-  it("a different config grep is partial", async () => {
+  it("a different config grep writes the pages and prunes nothing", async () => {
     const dir = project();
     const result = await run(dir, { env: { GUIDES_GREP: "@guide|plain" } });
     ok(result);
     expect(result.stdout).toContain("a plain e2e test");
-    expect(existsSync(join(dir, "site"))).toBe(false);
-    expect(result.stderr).toContain(
-      'e2g: wrote no guide pages because project "en" does not set grep: /@guide/',
-    );
+    expect(existsSync(join(dir, "site/docs/en/menu.md"))).toBe(true);
+    expect(result.stderr).toContain(`${FILTERED}project "en" does not set grep: /@guide/`);
   });
 
   it("a run without guideLocale writes nothing", async () => {
@@ -345,19 +350,25 @@ describe.concurrent("GuidesReporter", { timeout: 120_000 }, () => {
     expect(existsSync(join(dir, "site/assets/en/menu/menu.png"))).toBe(true);
     expect(read(dir, "site/docs/en/hand-written.md")).toBe("kept");
     expect(JSON.parse(read(dir, "site/.guides.json"))).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["docs/en/menu.md", "docs/ja/menu.md"],
       shots: ["assets/en/menu/menu.png", "assets/ja/menu/menu.png"],
+      tests: {
+        "docs/en/menu.md": ["menu.spec.ts > open the menu"],
+        "docs/ja/menu.md": ["menu.spec.ts > open the menu"],
+      },
     });
   });
 
-  it("a run without forbidOnly writes nothing, since a .only run cannot be ruled out", async () => {
+  it("a run without forbidOnly writes the pages but prunes nothing, since a .only run cannot be ruled out", async () => {
     const dir = project();
-    const result = await run(dir, { env: { GUIDES_FORBID_ONLY: "0" } });
+    ok(await run(dir));
+    rmSync(join(dir, "tests/settings.spec.ts"));
+    const result = await run(dir, { env: { ...PRUNE, GUIDES_FORBID_ONLY: "0" } });
     ok(result);
-    expect(existsSync(join(dir, "site"))).toBe(false);
+    for (const file of FILES) expect(existsSync(join(dir, file)), file).toBe(true);
     expect(result.stderr).toContain(
-      "e2g: wrote no guide pages because forbidOnly is off, so a .only run cannot be ruled out",
+      `${FILTERED}forbidOnly is off, so a .only run cannot be ruled out`,
     );
   });
 
@@ -404,25 +415,53 @@ test("${title}", guidePage("split", { title: { en: "Split", ja: "Split" } }), as
     }
   });
 
-  it("-g writes nothing", async () => {
+  it("-g writes the matched pages and prunes nothing", async () => {
     const dir = project();
-    const result = await run(dir, { args: ["-g", "menu"] });
+    ok(await run(dir));
+    rmSync(join(dir, "tests/settings.spec.ts"));
+    rmSync(join(dir, "site/docs/en/menu.md"));
+    const result = await run(dir, { env: PRUNE, args: ["-g", "menu"] });
     ok(result);
-    expect(existsSync(join(dir, "site"))).toBe(false);
-    expect(result.stderr).toContain("e2g: wrote no guide pages because -g was passed");
+    for (const file of FILES) expect(existsSync(join(dir, file)), file).toBe(true);
+    expect(result.stderr).toContain(`${FILTERED}-g was passed`);
   });
 
-  it("a spec file filter writes nothing", async () => {
+  it("-g that runs only some tests of a page leaves it unwritten", async () => {
     const dir = project();
-    const result = await run(dir, { args: ["menu.spec.ts"] });
+    const two = (title: string) => `
+test("${title}", guidePage("two", { title: { en: "Two", ja: "Two" } }), async ({ guide }) => {
+  await guide.say({ en: "${title}", ja: "${title}" });
+});
+`;
+    withSpec(
+      dir,
+      "two",
+      `import { guidePage } from "@tailor-platform/e2g/playwright";
+import { test } from "./fixtures.ts";
+${two("two first")}${two("two second")}`,
+    );
+    ok(await run(dir));
+    expect(read(dir, "site/docs/en/two.md")).toContain("two second");
+    rmSync(join(dir, "site/docs/en/two.md"));
+    const result = await run(dir, { args: ["-g", "two first"] });
     ok(result);
-    expect(existsSync(join(dir, "site"))).toBe(false);
+    expect(existsSync(join(dir, "site/docs/en/two.md"))).toBe(false);
     expect(result.stderr).toContain(
-      "e2g: wrote no guide pages because a test file filter menu.spec.ts was passed",
+      "e2g: did not write two/en (the run left out two.spec.ts > two second, which built it)",
     );
   });
 
-  it("a spec file that fails to load writes nothing", async () => {
+  it("a spec file filter writes that file's pages", async () => {
+    const dir = project();
+    const result = await run(dir, { args: ["menu.spec.ts"] });
+    ok(result);
+    expect(existsSync(join(dir, "site/docs/en/menu.md"))).toBe(true);
+    expect(existsSync(join(dir, "site/docs/en/settings.md"))).toBe(false);
+    expect(result.stderr).toContain(`${FILTERED}a test file filter menu.spec.ts was passed`);
+  });
+
+  // Playwright runs no test when a spec file fails to load, so there is nothing to write either
+  it("a spec file that fails to load prunes nothing", async () => {
     const dir = project();
     ok(await run(dir));
     rmSync(join(dir, "tests/settings.spec.ts"));
@@ -431,9 +470,7 @@ test("${title}", guidePage("split", { title: { en: "Split", ja: "Split" } }), as
     const result = await run(dir, { env: PRUNE });
     expect(result.code).not.toBe(0);
     expect(snapshot(dir)).toEqual(before);
-    expect(result.stderr).toContain(
-      "e2g: wrote no guide pages because Playwright reported an error outside the tests",
-    );
+    expect(result.stderr).toContain(`${FILTERED}Playwright reported an error outside the tests`);
   });
 
   it("an output error fails the run", async () => {

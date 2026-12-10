@@ -49,6 +49,8 @@ interface Target {
   path: string;
   data: string | Buffer;
   kind: "pages" | "shots";
+  /** For a page, the keys of the tests that built it. */
+  tests?: string[];
 }
 
 const because = (reasons: string[]) =>
@@ -61,7 +63,8 @@ const nothing = (messages: string[], errors: string[] = []): Plan => ({
   errors,
 });
 
-function targetsOf({ blocks, ...info }: CollectedPage, input: PlanInput): Target[] {
+// the test keys go to the manifest with the page's target, so output.path and render never see them
+function targetsOf({ blocks, tests, ...info }: CollectedPage, input: PlanInput): Target[] {
   const owner = `${info.slug}/${info.locale}`;
   const path = input.output.path(info);
   const dir = directoryOf(path);
@@ -88,7 +91,7 @@ function targetsOf({ blocks, ...info }: CollectedPage, input: PlanInput): Target
     b.kind === "say" ? b : { ...b, items: b.items.map(placeItem) },
   );
   const page = { ...info, blocks: placed };
-  return [{ owner, path, data: input.output.render(page), kind: "pages" }, ...shots];
+  return [{ owner, path, data: input.output.render(page), kind: "pages", tests }, ...shots];
 }
 
 function collisions(targets: Target[], id: Identity): string[] {
@@ -140,9 +143,10 @@ function withinRoot(
     });
   return {
     manifest: {
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: keep(manifest.pages),
       shots: keep(manifest.shots),
+      tests: manifest.tests,
     },
     ignored,
   };
@@ -175,12 +179,22 @@ function produced(targets: Target[], manifestDir: string): Manifest {
       .filter((t) => t.kind === kind)
       .map((t) => relativePath(manifestDir, t.path))
       .sort();
-  return { schemaVersion: 1, pages: entries("pages"), shots: entries("shots") };
+  const tests = Object.fromEntries(
+    targets
+      .filter((t) => t.kind === "pages")
+      .map((t) => [relativePath(manifestDir, t.path), t.tests ?? []]),
+  );
+  return { schemaVersion: 2, pages: entries("pages"), shots: entries("shots"), tests };
 }
 
 function union(a: Manifest, b: Manifest): Manifest {
   const merge = (x: string[], y: string[]) => [...new Set([...x, ...y])].sort();
-  return { schemaVersion: 1, pages: merge(a.pages, b.pages), shots: merge(a.shots, b.shots) };
+  return {
+    schemaVersion: 2,
+    pages: merge(a.pages, b.pages),
+    shots: merge(a.shots, b.shots),
+    tests: { ...a.tests, ...b.tests },
+  };
 }
 
 // deletes run before writes, so a case-only rename may delete the old name and then write the new one
@@ -214,13 +228,19 @@ function relinquish(
   id: Identity,
 ): Manifest {
   const owned = new Set([...foreign].map(id));
-  const mine = (entries: string[]) =>
-    entries.filter((entry) => !owned.has(id(resolvePath(manifestDir, entry))));
-  return { schemaVersion: 1, pages: mine(manifest.pages), shots: mine(manifest.shots) };
+  const isMine = (entry: string) => !owned.has(id(resolvePath(manifestDir, entry)));
+  const mine = (entries: string[]) => entries.filter(isMine);
+  return {
+    schemaVersion: 2,
+    pages: mine(manifest.pages),
+    shots: mine(manifest.shots),
+    tests: Object.fromEntries(Object.entries(manifest.tests).filter(([entry]) => isMine(entry))),
+  };
 }
 
 const sameManifest = (a: Manifest, b: Manifest) =>
-  a.pages.join("\n") === b.pages.join("\n") && a.shots.join("\n") === b.shots.join("\n");
+  JSON.stringify([a.pages, a.shots, Object.entries(a.tests).sort()]) ===
+  JSON.stringify([b.pages, b.shots, Object.entries(b.tests).sort()]);
 
 function pruneBlocker(input: PlanInput): string | undefined {
   if (!input.prune) return undefined;
@@ -229,11 +249,37 @@ function pruneBlocker(input: PlanInput): string | undefined {
   return undefined;
 }
 
+// A filtered run cannot see the tests its filter left out, so the manifest's record of the tests that last
+// built a page stands in for them. A page with no record may only be written where there is nothing to overwrite.
+function leftOut(page: CollectedPage, input: PlanInput): string | undefined {
+  const { slug, locale, meta, source } = page;
+  const owner = `${slug}/${locale}`;
+  const path = input.output.path({ slug, locale, meta, source });
+  const entry = relativePath(input.manifestDir, path);
+  if (!Object.hasOwn(input.manifest.tests, entry))
+    return input.current(path)
+      ? `${owner} (the manifest does not record its tests yet; run every guide once)`
+      : undefined;
+  const ran = new Set(page.tests);
+  const missing = input.manifest.tests[entry]!.filter((key) => !ran.has(key));
+  return missing.length > 0
+    ? `${owner} (the run left out ${missing.join(", ")}, which built it)`
+    : undefined;
+}
+
 export function plan(input: PlanInput): Plan {
-  if (input.scope.partial) return nothing(because([input.scope.reason]));
+  const { scope } = input;
+  if (scope.kind === "blocked") return nothing(because([scope.reason]));
   if (input.errors.length > 0) return nothing([], because(input.errors));
   const id: Identity = input.caseInsensitive ? caseKey : fileKey;
-  const targets = input.pages.flatMap((page) => targetsOf(page, input));
+  const filtered = scope.kind === "filtered";
+  const skipped: string[] = [];
+  const pages = input.pages.filter((page) => {
+    const reason = filtered ? leftOut(page, input) : undefined;
+    if (reason) skipped.push(reason);
+    return !reason;
+  });
+  const targets = pages.flatMap((page) => targetsOf(page, input));
   const clashes = [
     ...outsideRoot(targets, input.manifestDir, id),
     ...collisions(targets, id),
@@ -247,10 +293,15 @@ export function plan(input: PlanInput): Plan {
     id,
     input.manifestPath,
   );
-  const messages = [...ignored, ...input.incomplete.map((entry) => `did not write ${entry}`)];
-  const blocker = pruneBlocker(input);
+  const incomplete = [...input.incomplete, ...skipped];
+  const messages = [...ignored, ...incomplete.map((entry) => `did not write ${entry}`)];
+  const blocker = filtered ? undefined : pruneBlocker(input);
   if (blocker) messages.push(blocker);
-  const pruning = input.prune && !blocker;
+  if (filtered)
+    messages.push(
+      `wrote only pages whose tests all ran and pruned nothing, because ${scope.reason}`,
+    );
+  const pruning = input.prune && !filtered && !blocker;
   const deletes = pruning ? stale(old, targets, input.manifestDir, input.foreign, id) : [];
   // on a case-insensitive file system the delete removes the target too, so it must be written again
   const deleted = new Set(deletes.map((d) => id(d.path)));

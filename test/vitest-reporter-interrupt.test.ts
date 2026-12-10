@@ -9,6 +9,7 @@ import type {
   TestSpecification,
   Vitest,
 } from "vitest/node";
+import type { SerializedError } from "vitest";
 import { guidesReporter } from "../src/vitest/reporter/index.js";
 
 const dirs: string[] = [];
@@ -18,7 +19,7 @@ afterEach(() => {
 });
 
 // a run of one passing guide test, faked down to what the reporter reads
-async function run(end: TestRunEndReason) {
+async function run(end: TestRunEndReason, opts: { shard?: boolean; unhandled?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "e2g-interrupt-")));
   dirs.push(root);
   const file = join(root, "a.test.ts");
@@ -28,14 +29,27 @@ async function run(end: TestRunEndReason) {
     globTestFiles: async () => ({ testFiles: [file], typecheckTestFiles: [] }),
   } as unknown as TestProject;
   const vitest = {
-    config: { root, watch: false, project: [] },
+    config: {
+      root,
+      watch: false,
+      project: [],
+      ...(opts.shard ? { shard: { index: 1, count: 2 } } : {}),
+    },
     viteConfig: {},
     projects: [project],
     getGlobalTestNamePattern: () => undefined,
   } as unknown as Vitest;
-  const module: Record<string, unknown> = { moduleId: file, project, errors: () => [], task: {} };
+  const module: Record<string, unknown> = {
+    type: "module",
+    moduleId: file,
+    project,
+    errors: () => [],
+    task: {},
+  };
   const test = {
     id: "t1",
+    name: "intro",
+    parent: module,
     project,
     module,
     location: { line: 1, column: 1 },
@@ -55,16 +69,25 @@ async function run(end: TestRunEndReason) {
   });
   reporter.onInit!(vitest);
   reporter.onTestRunStart!([{ moduleId: file, project } as unknown as TestSpecification]);
-  await reporter.onTestRunEnd!([module as unknown as TestModule], [], end);
+  const unhandled = opts.unhandled ? [{ message: "boom" } as SerializedError] : [];
+  await reporter.onTestRunEnd!([module as unknown as TestModule], unhandled, end);
   vi.restoreAllMocks();
   return { logs, page: existsSync(join(root, "docs/intro.md")) };
 }
 
 describe("guidesReporter", () => {
-  it("writes nothing when the run was interrupted", async () => {
+  it("an interrupted run writes the pages whose tests passed and prunes nothing", async () => {
     const { logs, page } = await run("interrupted");
+    expect(page).toBe(true);
+    expect(logs).toContain(
+      "e2g: wrote only pages whose tests all ran and pruned nothing, because the run was interrupted\n",
+    );
+  });
+
+  it("a sharded run with an error outside the tests writes nothing", async () => {
+    const { logs, page } = await run("failed", { shard: true, unhandled: true });
     expect(page).toBe(false);
-    expect(logs).toContain("e2g: wrote no guide pages because the run was interrupted\n");
+    expect(logs).toContain("e2g: wrote no guide pages because the run is sharded\n");
   });
 
   it("writes a complete run", async () => {

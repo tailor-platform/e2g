@@ -12,6 +12,7 @@ function page(slug: string, shots: string[] = ["menu"], locale = "en"): Collecte
     locale,
     meta: {},
     source: `e2e/${slug}.spec.ts`,
+    tests: [`e2e/${slug}.spec.ts > ${slug}`],
     blocks: shots.map((name) => ({
       kind: "step",
       text: name,
@@ -39,11 +40,11 @@ const output: GuideOutput<unknown> = {
       .join("\n"),
 };
 
-const empty: Manifest = { schemaVersion: 1, pages: [], shots: [] };
+const empty: Manifest = { schemaVersion: 2, pages: [], shots: [], tests: {} };
 
 function input(over: Partial<PlanInput> = {}): PlanInput {
   return {
-    scope: { partial: false },
+    scope: { kind: "full" },
     prune: false,
     pages: [page("intro")],
     incomplete: [],
@@ -68,9 +69,9 @@ const deletes = (ops: ReturnType<typeof plan>["ops"]) =>
   ops.filter((o) => o.op === "delete").map((o) => o.path);
 
 describe("plan", () => {
-  it("partial scope writes nothing", () => {
+  it("a blocked scope writes nothing", () => {
     const result = plan(
-      input({ scope: { partial: true, reason: "the run is sharded" }, prune: true }),
+      input({ scope: { kind: "blocked", reason: "the run is sharded" }, prune: true }),
     );
     expect(result).toEqual({
       ops: [],
@@ -78,6 +79,133 @@ describe("plan", () => {
       messages: ["wrote no guide pages because the run is sharded"],
       errors: [],
     });
+  });
+
+  describe("a filtered run", () => {
+    const filtered = { kind: "filtered" as const, reason: "-g was passed" };
+    const FILTERED =
+      "wrote only pages whose tests all ran and pruned nothing, because -g was passed";
+    const INTRO = "e2e/intro.spec.ts > intro";
+    const existing = (path: string) => (path.endsWith("/intro.md") ? Buffer.from("old") : null);
+    const recorded = (tests: Record<string, string[]>): Manifest => ({
+      schemaVersion: 2,
+      pages: Object.keys(tests),
+      shots: [],
+      tests,
+    });
+
+    it("writes a page whose recorded tests all ran", () => {
+      const result = plan(
+        input({
+          scope: filtered,
+          manifest: recorded({ "en/intro.md": [INTRO] }),
+          current: existing,
+        }),
+      );
+      expect(writes(result.ops)).toContain("/site/docs/en/intro.md");
+      expect(result.messages).toEqual([FILTERED]);
+    });
+
+    it("skips a page when a recorded test did not run", () => {
+      const gone = "e2e/intro.spec.ts > gone";
+      const result = plan(
+        input({
+          scope: filtered,
+          manifest: recorded({ "en/intro.md": [gone, INTRO] }),
+          current: existing,
+        }),
+      );
+      expect(result.ops).toEqual([]);
+      expect(result.manifest).toBeNull();
+      expect(result.messages).toEqual([
+        `did not write intro/en (the run left out ${gone}, which built it)`,
+        FILTERED,
+      ]);
+    });
+
+    it("skips an existing page the manifest does not record", () => {
+      const result = plan(input({ scope: filtered, current: existing }));
+      expect(result.ops).toEqual([]);
+      expect(result.messages).toEqual([
+        "did not write intro/en (the manifest does not record its tests yet; run every guide once)",
+        FILTERED,
+      ]);
+    });
+
+    it("writes a new page the manifest does not record", () => {
+      const result = plan(input({ scope: filtered }));
+      expect(writes(result.ops)).toEqual([
+        "/site/docs/en/intro.md",
+        "/site/docs/assets/en/intro/menu.png",
+      ]);
+      expect(result.manifest?.tests).toEqual({ "en/intro.md": [INTRO] });
+    });
+
+    it("with prune deletes nothing and keeps every manifest entry", () => {
+      const old = recorded({ "en/gone.md": ["e2e/gone.spec.ts > gone"], "en/intro.md": [INTRO] });
+      const result = plan(
+        input({ scope: filtered, prune: true, manifest: old, current: existing }),
+      );
+      expect(deletes(result.ops)).toEqual([]);
+      expect(result.manifest).toEqual({
+        ...old,
+        shots: ["assets/en/intro/menu.png"],
+      });
+      expect(result.messages).toEqual([FILTERED]);
+    });
+  });
+
+  it("written pages record their tests in the manifest", () => {
+    expect(plan(input()).manifest?.tests).toEqual({
+      "en/intro.md": ["e2e/intro.spec.ts > intro"],
+    });
+  });
+
+  it("prune replaces the tests with the produced pages'", () => {
+    const old: Manifest = {
+      schemaVersion: 2,
+      pages: ["en/gone.md", "en/intro.md"],
+      shots: [],
+      tests: { "en/gone.md": ["g"], "en/intro.md": ["old"] },
+    };
+    expect(plan(input({ manifest: old, prune: true })).manifest?.tests).toEqual({
+      "en/intro.md": ["e2e/intro.spec.ts > intro"],
+    });
+  });
+
+  it("without prune other pages' tests are kept", () => {
+    const old: Manifest = {
+      schemaVersion: 2,
+      pages: ["en/gone.md"],
+      shots: [],
+      tests: { "en/gone.md": ["g"] },
+    };
+    expect(plan(input({ manifest: old })).manifest?.tests).toEqual({
+      "en/gone.md": ["g"],
+      "en/intro.md": ["e2e/intro.spec.ts > intro"],
+    });
+  });
+
+  it("a page another manifest owns drops its tests entry", () => {
+    const old: Manifest = {
+      schemaVersion: 2,
+      pages: ["en/intro.md", "en/shared.md"],
+      shots: [],
+      tests: { "en/shared.md": ["s"] },
+    };
+    const result = plan(input({ manifest: old, foreign: new Set(["/site/docs/en/shared.md"]) }));
+    expect(result.manifest?.tests).toEqual({ "en/intro.md": ["e2e/intro.spec.ts > intro"] });
+  });
+
+  it("output.path receives page info without the test keys", () => {
+    const seen: string[][] = [];
+    plan(
+      input({
+        output: { ...output, path: (p) => (seen.push(Object.keys(p)), output.path(p)) },
+      }),
+    );
+    expect(seen.flat()).not.toContain("tests");
+    expect(seen.length).toBeGreaterThan(0);
   });
 
   it("errors write nothing and are returned apart from the messages", () => {
@@ -112,9 +240,10 @@ describe("plan", () => {
       { op: "write", path: "/site/docs/assets/en/intro/menu.png", data: png("intro-menu") },
     ]);
     expect(result.manifest).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/intro.md"],
       shots: ["assets/en/intro/menu.png"],
+      tests: { "en/intro.md": ["e2e/intro.spec.ts > intro"] },
     });
     expect(result.messages).toEqual([]);
   });
@@ -166,24 +295,27 @@ describe("plan", () => {
 
   it("without prune the manifest only grows", () => {
     const old: Manifest = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/gone.md"],
       shots: ["assets/en/gone/x.png"],
+      tests: {},
     };
     const result = plan(input({ manifest: old }));
     expect(deletes(result.ops)).toEqual([]);
     expect(result.manifest).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/gone.md", "en/intro.md"],
       shots: ["assets/en/gone/x.png", "assets/en/intro/menu.png"],
+      tests: { "en/intro.md": ["e2e/intro.spec.ts > intro"] },
     });
   });
 
   it("prune deletes manifest entries not produced", () => {
     const old: Manifest = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/gone.md", "en/intro.md"],
       shots: ["assets/en/gone/x.png", "assets/en/intro/old.png", "assets/en/intro/menu.png"],
+      tests: {},
     };
     const result = plan(input({ manifest: old, prune: true }));
     expect(deletes(result.ops)).toEqual([
@@ -192,17 +324,19 @@ describe("plan", () => {
       "/site/docs/assets/en/intro/old.png",
     ]);
     expect(result.manifest).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/intro.md"],
       shots: ["assets/en/intro/menu.png"],
+      tests: { "en/intro.md": ["e2e/intro.spec.ts > intro"] },
     });
   });
 
   it("prune leaves a file another manifest owns and lets go of it", () => {
     const old: Manifest = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/intro.md", "en/shared.md"],
       shots: ["assets/shared.png"],
+      tests: {},
     };
     const result = plan(
       input({
@@ -213,14 +347,15 @@ describe("plan", () => {
     );
     expect(deletes(result.ops)).toEqual([]);
     expect(result.manifest).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/intro.md"],
       shots: ["assets/en/intro/menu.png"],
+      tests: { "en/intro.md": ["e2e/intro.spec.ts > intro"] },
     });
   });
 
   it("without prune a file another manifest owns leaves this manifest", () => {
-    const old: Manifest = { schemaVersion: 1, pages: ["en/shared.md"], shots: [] };
+    const old: Manifest = { schemaVersion: 2, pages: ["en/shared.md"], shots: [], tests: {} };
     const result = plan(input({ manifest: old, foreign: new Set(["/site/docs/en/shared.md"]) }));
     expect(deletes(result.ops)).toEqual([]);
     expect(result.manifest?.pages).toEqual(["en/intro.md"]);
@@ -244,7 +379,12 @@ describe("plan", () => {
     });
 
     it("is neither pruned nor kept on a case-insensitive file system", () => {
-      const old: Manifest = { schemaVersion: 1, pages: ["en/intro.md", "en/shared.md"], shots: [] };
+      const old: Manifest = {
+        schemaVersion: 2,
+        pages: ["en/intro.md", "en/shared.md"],
+        shots: [],
+        tests: {},
+      };
       const shared = new Set(["/site/docs/en/SHARED.md"]);
       const pruned = plan(
         input({ manifest: old, prune: true, foreign: shared, caseInsensitive: true }),
@@ -255,7 +395,12 @@ describe("plan", () => {
     });
 
     it("is pruned and kept as this manifest's own on a case-sensitive file system", () => {
-      const old: Manifest = { schemaVersion: 1, pages: ["en/intro.md", "en/shared.md"], shots: [] };
+      const old: Manifest = {
+        schemaVersion: 2,
+        pages: ["en/intro.md", "en/shared.md"],
+        shots: [],
+        tests: {},
+      };
       const shared = new Set(["/site/docs/en/SHARED.md"]);
       const pruned = plan(input({ manifest: old, prune: true, foreign: shared }));
       expect(deletes(pruned.ops)).toEqual(["/site/docs/en/shared.md"]);
@@ -265,7 +410,7 @@ describe("plan", () => {
   });
 
   it("prune with an incomplete page deletes nothing", () => {
-    const old: Manifest = { schemaVersion: 1, pages: ["en/gone.md"], shots: [] };
+    const old: Manifest = { schemaVersion: 2, pages: ["en/gone.md"], shots: [], tests: {} };
     const result = plan(input({ manifest: old, prune: true, incomplete: ["intro/ja"] }));
     expect(deletes(result.ops)).toEqual([]);
     expect(writes(result.ops)).toContain("/site/docs/en/intro.md");
@@ -277,7 +422,7 @@ describe("plan", () => {
     const result = plan(
       input({
         prune: true,
-        manifest: { schemaVersion: 1, pages: ["en/intro.md"], shots: [] },
+        manifest: { schemaVersion: 2, pages: ["en/intro.md"], shots: [], tests: {} },
         current: () => png("hand-written"),
       }),
     );
@@ -285,7 +430,12 @@ describe("plan", () => {
   });
 
   it("prune with no guide pages deletes nothing", () => {
-    const old: Manifest = { schemaVersion: 1, pages: ["en/gone.md"], shots: ["assets/x.png"] };
+    const old: Manifest = {
+      schemaVersion: 2,
+      pages: ["en/gone.md"],
+      shots: ["assets/x.png"],
+      tests: {},
+    };
     const result = plan(input({ prune: true, pages: [], manifest: old }));
     expect(result.ops).toEqual([]);
     expect(result.manifest).toBeNull();
@@ -293,7 +443,7 @@ describe("plan", () => {
   });
 
   it("prune never deletes a non-normalized entry for a file it writes", () => {
-    const old: Manifest = { schemaVersion: 1, pages: ["./en/intro.md"], shots: [] };
+    const old: Manifest = { schemaVersion: 2, pages: ["./en/intro.md"], shots: [], tests: {} };
     const result = plan(input({ prune: true, manifest: old }));
     expect(deletes(result.ops)).toEqual([]);
     expect(writes(result.ops)).toContain("/site/docs/en/intro.md");
@@ -301,7 +451,7 @@ describe("plan", () => {
   });
 
   it("a case-only rename never deletes after writing", () => {
-    const old: Manifest = { schemaVersion: 1, pages: ["en/intro.md"], shots: [] };
+    const old: Manifest = { schemaVersion: 2, pages: ["en/intro.md"], shots: [], tests: {} };
     const result = plan(
       input({
         prune: true,
@@ -319,9 +469,10 @@ describe("plan", () => {
 
   it("a case-only rename rewrites a target that looks unchanged", () => {
     const old: Manifest = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/intro.md"],
       shots: ["assets/en/intro/menu.png"],
+      tests: {},
     };
     const text = Buffer.from("../assets/en/intro/Menu.png");
     const result = plan(
@@ -522,7 +673,12 @@ describe("plan", () => {
       const result = plan(
         input({
           prune: true,
-          manifest: { schemaVersion: 1, pages: ["../../important.txt", "en/gone.md"], shots: [] },
+          manifest: {
+            schemaVersion: 2,
+            pages: ["../../important.txt", "en/gone.md"],
+            shots: [],
+            tests: {},
+          },
         }),
       );
       expect(deletes(result.ops)).toEqual(["/site/docs/en/gone.md"]);
@@ -534,7 +690,9 @@ describe("plan", () => {
 
     it("drops entries outside it without pruning", () => {
       const result = plan(
-        input({ manifest: { schemaVersion: 1, pages: ["..", "en/kept.md"], shots: [] } }),
+        input({
+          manifest: { schemaVersion: 2, pages: ["..", "en/kept.md"], shots: [], tests: {} },
+        }),
       );
       expect(deletes(result.ops)).toEqual([]);
       expect(result.messages).toEqual([
@@ -605,14 +763,15 @@ describe("plan", () => {
           win32.join("C:\\site\\docs\\assets", p.locale, p.slug, `${name}.png`),
         manifestDir: "C:\\site\\docs",
         manifestPath: "C:\\site\\docs\\.guides.json",
-        manifest: { schemaVersion: 1, pages: ["en/gone.md"], shots: [] },
+        manifest: { schemaVersion: 2, pages: ["en/gone.md"], shots: [], tests: {} },
         prune: true,
       }),
     );
     expect(result.manifest).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       pages: ["en/intro.md"],
       shots: ["assets/en/intro/menu.png"],
+      tests: { "en/intro.md": ["e2e/intro.spec.ts > intro"] },
     });
     expect(result.ops.find((o) => o.op === "write")).toMatchObject({
       data: "../assets/en/intro/menu.png",

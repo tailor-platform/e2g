@@ -35,22 +35,22 @@ const scope = (opts?: Parameters<typeof fakeRun>[0]) => {
 
 describe("runScope", () => {
   it("full run", () => {
-    expect(scope()).toEqual({ partial: false });
+    expect(scope()).toEqual({ kind: "full" });
   });
 
   it("sharded", () => {
-    expect(scope({ shard: true })).toEqual({ partial: true, reason: "the run is sharded" });
+    expect(scope({ shard: true })).toEqual({ kind: "blocked", reason: "the run is sharded" });
   });
 
   it("forbidOnly off is partial, since a .only run cannot be ruled out", () => {
     expect(scope({ forbidOnly: false })).toEqual({
-      partial: true,
+      kind: "filtered",
       reason: "forbidOnly is off, so a .only run cannot be ruled out",
     });
   });
 
   it("repeat-each 2", () => {
-    expect(scope({ repeatEach: 2 })).toEqual({ partial: true, reason: "tests repeat 2 times" });
+    expect(scope({ repeatEach: 2 })).toEqual({ kind: "blocked", reason: "tests repeat 2 times" });
   });
 
   it.each([
@@ -69,12 +69,12 @@ describe("runScope", () => {
     [["--debug"], "--debug"],
     [["--list"], "--list"],
   ])("argv %j", (argv, flag) => {
-    expect(scope({ argv })).toEqual({ partial: true, reason: `${flag} was passed` });
+    expect(scope({ argv })).toEqual({ kind: "filtered", reason: `${flag} was passed` });
   });
 
   it("file:line location", () => {
     expect(scope({ argv: ["a.spec.ts:3"] })).toEqual({
-      partial: true,
+      kind: "filtered",
       reason: "a test location a.spec.ts:3 was passed",
     });
   });
@@ -91,7 +91,7 @@ describe("runScope", () => {
     [["--some-new-option", "value"], "value"],
   ])("a test file filter in %j", (argv, filter) => {
     expect(scope({ argv })).toEqual({
-      partial: true,
+      kind: "filtered",
       reason: `a test file filter ${filter} was passed`,
     });
   });
@@ -106,20 +106,18 @@ describe("runScope", () => {
     [["--update-snapshots", "all"]],
     [["--trace", "on", "--retries", "1"]],
   ])("option values in %j are not test filters", (argv) => {
-    expect(scope({ argv })).toEqual({ partial: false });
+    expect(scope({ argv })).toEqual({ kind: "full" });
   });
 
   it("arguments after -- are ignored", () => {
-    expect(scope({ argv: ["--", "--grep=x", "a.spec.ts:3", "menu"] })).toEqual({
-      partial: false,
-    });
+    expect(scope({ argv: ["--", "--grep=x", "a.spec.ts:3", "menu"] })).toEqual({ kind: "full" });
   });
 
   it.each([["--ui"], ["--ui-host=0.0.0.0"], ["--ui-port", "0"]])(
     "test server via %s",
     (...argv) => {
       expect(scope({ argv })).toEqual({
-        partial: true,
+        kind: "blocked",
         reason: "it runs from the test server (UI mode or an editor)",
       });
     },
@@ -129,28 +127,28 @@ describe("runScope", () => {
     const { config, project } = fakeRun();
     (config as { argv: string[] }).argv = ["node", "playwright", "test-server"];
     expect(runScope(config, project)).toEqual({
-      partial: true,
+      kind: "blocked",
       reason: "it runs from the test server (UI mode or an editor)",
     });
   });
 
   it.each([[/.*/], [/@guide/i], [/@guide|@smoke/], [/guide/]])("project grep %s", (grep) => {
     expect(scope({ grep })).toEqual({
-      partial: true,
+      kind: "filtered",
       reason: 'project "en" does not set grep: /@guide/',
     });
   });
 
   it("project grepInvert", () => {
     expect(scope({ grepInvert: /slow/ })).toEqual({
-      partial: true,
+      kind: "filtered",
       reason: 'project "en" sets grepInvert',
     });
   });
 
   it("maxFailures from the config file", () => {
     expect(scope({ maxFailures: 2 })).toEqual({
-      partial: true,
+      kind: "filtered",
       reason: "maxFailures stops the run early",
     });
   });
@@ -159,7 +157,7 @@ describe("runScope", () => {
     const { config, project } = fakeRun();
     (config as { argv: string[] }).argv = [];
     expect(runScope(config, project)).toEqual({
-      partial: true,
+      kind: "blocked",
       reason: 'it was not started by "playwright test"',
     });
   });
@@ -169,7 +167,7 @@ describe("runScope", () => {
     process.argv = ["node", "playwright", arg];
     try {
       expect(scope()).toEqual({
-        partial: true,
+        kind: "blocked",
         reason: "it runs from the test server (UI mode or an editor)",
       });
     } finally {

@@ -19,6 +19,7 @@ function test_(id: string, over: Partial<ExpectedTest> = {}): ExpectedTest {
     locales: ["en"],
     variants: [],
     file: "/repo/e2e/intro.spec.ts",
+    titles: [id],
     line: 1,
     column: 1,
     ...over,
@@ -369,6 +370,30 @@ describe("collectPages", () => {
             },
           ],
         },
+      ]);
+    });
+
+    it("a page lists the keys of the tests that built it, once across variants", () => {
+      const one = { titles: ["group", "one"], line: 1 };
+      const two = { titles: ["two"], line: 9 };
+      const expected = [
+        in_("desktop", "d1", one),
+        in_("desktop", "d2", two),
+        in_("mobile", "m1", one),
+        in_("mobile", "m2", two),
+      ];
+      const results = new Map(
+        ["d1", "d2", "m1", "m2"].map((id) => [
+          id,
+          taken(id[0] === "d" ? "desktop" : "mobile", [say(id.slice(1))]),
+        ]),
+      );
+      const { pages, errors, incomplete } = collectPages(expected, results, ROOT);
+      expect(errors).toEqual([]);
+      expect(incomplete).toEqual([]);
+      expect(pages[0]!.tests).toEqual([
+        "e2e/intro.spec.ts > group > one",
+        "e2e/intro.spec.ts > two",
       ]);
     });
 
