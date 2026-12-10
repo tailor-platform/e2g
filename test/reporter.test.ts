@@ -198,6 +198,8 @@ describe.concurrent("GuidesReporter", { timeout: 120_000 }, () => {
 
   it("a different config grep writes the pages and prunes nothing", async () => {
     const dir = project();
+    ok(await run(dir));
+    rmSync(join(dir, "site/docs/en/menu.md"));
     const result = await run(dir, { env: { GUIDES_GREP: "@guide|plain" } });
     ok(result);
     expect(result.stdout).toContain("a plain e2e test");
@@ -453,6 +455,9 @@ ${two("two first")}${two("two second")}`,
 
   it("a spec file filter writes that file's pages", async () => {
     const dir = project();
+    ok(await run(dir));
+    rmSync(join(dir, "site/docs/en/menu.md"));
+    rmSync(join(dir, "site/docs/en/settings.md"));
     const result = await run(dir, { args: ["menu.spec.ts"] });
     ok(result);
     expect(existsSync(join(dir, "site/docs/en/menu.md"))).toBe(true);

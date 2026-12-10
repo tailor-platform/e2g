@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,11 +19,24 @@ afterEach(() => {
 });
 
 // a run of one passing guide test, faked down to what the reporter reads
-async function run(end: TestRunEndReason, opts: { shard?: boolean; unhandled?: boolean } = {}) {
+async function run(
+  end: TestRunEndReason,
+  opts: { shard?: boolean; unhandled?: boolean; recorded?: boolean } = {},
+) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "e2g-interrupt-")));
   dirs.push(root);
   const file = join(root, "a.test.ts");
   writeFileSync(file, "");
+  if (opts.recorded) {
+    mkdirSync(join(root, "docs"));
+    const manifest = {
+      schemaVersion: 2,
+      pages: [],
+      shots: [],
+      tests: { "intro.md": ["a.test.ts > intro"] },
+    };
+    writeFileSync(join(root, "docs/manifest.json"), JSON.stringify(manifest));
+  }
   const project = {
     getProvidedContext: () => ({ guideLocale: "en" }),
     globTestFiles: async () => ({ testFiles: [file], typecheckTestFiles: [] }),
@@ -77,7 +90,7 @@ async function run(end: TestRunEndReason, opts: { shard?: boolean; unhandled?: b
 
 describe("guidesReporter", () => {
   it("an interrupted run writes the pages whose tests passed and prunes nothing", async () => {
-    const { logs, page } = await run("interrupted");
+    const { logs, page } = await run("interrupted", { recorded: true });
     expect(page).toBe(true);
     expect(logs).toContain(
       "e2g: wrote only pages whose tests all ran and pruned nothing, because the run was interrupted\n",

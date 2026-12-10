@@ -83,6 +83,8 @@ describe("plan", () => {
 
   describe("a filtered run", () => {
     const filtered = { kind: "filtered" as const, reason: "-g was passed" };
+    const NO_RECORD =
+      "the manifest does not record its tests yet; a run that is not filtered records them";
     const FILTERED =
       "wrote only pages whose tests all ran and pruned nothing, because -g was passed";
     const INTRO = "e2e/intro.spec.ts > intro";
@@ -123,22 +125,14 @@ describe("plan", () => {
       ]);
     });
 
-    it("skips an existing page the manifest does not record", () => {
-      const result = plan(input({ scope: filtered, current: existing }));
+    it.each([
+      ["an existing", existing],
+      ["a new", undefined],
+    ])("skips %s page the manifest does not record", (_, current) => {
+      const result = plan(input({ scope: filtered, ...(current ? { current } : {}) }));
       expect(result.ops).toEqual([]);
-      expect(result.messages).toEqual([
-        "did not write intro/en (the manifest does not record its tests yet; run every guide once)",
-        FILTERED,
-      ]);
-    });
-
-    it("writes a new page the manifest does not record", () => {
-      const result = plan(input({ scope: filtered }));
-      expect(writes(result.ops)).toEqual([
-        "/site/docs/en/intro.md",
-        "/site/docs/assets/en/intro/menu.png",
-      ]);
-      expect(result.manifest?.tests).toEqual({ "en/intro.md": [INTRO] });
+      expect(result.manifest).toBeNull();
+      expect(result.messages).toEqual([`did not write intro/en (${NO_RECORD})`, FILTERED]);
     });
 
     it("with prune deletes nothing and keeps every manifest entry", () => {

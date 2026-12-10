@@ -250,16 +250,14 @@ function pruneBlocker(input: PlanInput): string | undefined {
 }
 
 // A filtered run cannot see the tests its filter left out, so the manifest's record of the tests that last
-// built a page stands in for them. A page with no record may only be written where there is nothing to overwrite.
+// built a page stands in for them. Only a run that is not filtered can record them, so a page with no record waits for one.
 function leftOut(page: CollectedPage, input: PlanInput): string | undefined {
   const { slug, locale, meta, source } = page;
   const owner = `${slug}/${locale}`;
   const path = input.output.path({ slug, locale, meta, source });
   const entry = relativePath(input.manifestDir, path);
   if (!Object.hasOwn(input.manifest.tests, entry))
-    return input.current(path)
-      ? `${owner} (the manifest does not record its tests yet; run every guide once)`
-      : undefined;
+    return `${owner} (the manifest does not record its tests yet; a run that is not filtered records them)`;
   const ran = new Set(page.tests);
   const missing = input.manifest.tests[entry]!.filter((key) => !ran.has(key));
   return missing.length > 0

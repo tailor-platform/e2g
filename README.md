@@ -933,7 +933,7 @@ npx playwright test -c playwright.guides.config.ts               # fails on the 
 npx playwright test -c playwright.guides.config.ts --last-failed # after fixing them, rewrites only those
 ```
 
-Since the reporter cannot see the tests a filter left out, it compares each page with the tests the manifest recorded for it on the last run that wrote it. A page whose recorded tests did not all run is not written, and one line names the tests left out. A page the manifest has no record of is written only if its file does not exist yet. Pages left over from removed guides are deleted by the next run of every guide with `prune` on.
+Since the reporter cannot see the tests a filter left out, it compares each page with the tests the manifest recorded for it on the last run that wrote it. A page whose recorded tests did not all run is not written, and one line names the tests left out. Only a run that is not filtered records a page's tests, so a page the manifest has no record of, such as the page of a new guide, waits for one. Pages left over from removed guides are deleted by the next run of every guide with `prune` on.
 
 | Signal                                              | Example                                                                         |
 | --------------------------------------------------- | ------------------------------------------------------------------------------- |
