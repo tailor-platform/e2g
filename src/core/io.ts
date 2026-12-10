@@ -154,7 +154,21 @@ export function apply(ops: Op[], roots: string[]): void {
   for (const op of writes.filter(isPage)) writeAtomic(op.path, op.data);
 }
 
-function withWrites(manifest: Manifest, ops: Op[], manifestDir: string): Manifest {
+// A page may be written before the run ends, so until the plan's manifest lands, its record must hold every
+// test that built either version of it: a filtered run then rewrites it only after all of them ran.
+function unionTests(a: Manifest["tests"], b: Manifest["tests"]): Manifest["tests"] {
+  const tests: Manifest["tests"] = { ...a };
+  for (const [entry, keys] of Object.entries(b))
+    tests[entry] = [...new Set([...(tests[entry] ?? []), ...keys])].sort();
+  return tests;
+}
+
+function withWrites(
+  manifest: Manifest,
+  ops: Op[],
+  manifestDir: string,
+  planned: Manifest | null,
+): Manifest {
   const writes = ops.filter((op): op is Write => op.op === "write");
   const merge = (old: string[], added: Write[]) =>
     [...new Set([...old, ...added.map((w) => relativePath(manifestDir, w.path))])].sort();
@@ -165,7 +179,7 @@ function withWrites(manifest: Manifest, ops: Op[], manifestDir: string): Manifes
       manifest.shots,
       writes.filter((w) => !isPage(w)),
     ),
-    tests: manifest.tests,
+    tests: unionTests(manifest.tests, planned?.tests ?? {}),
   };
 }
 
@@ -188,7 +202,7 @@ export interface Commit {
  */
 export function commit({ ops, roots, manifestPath, previous, manifest }: Commit): void {
   if (manifestPath) {
-    const pending = withWrites(previous, ops, dirname(manifestPath));
+    const pending = withWrites(previous, ops, dirname(manifestPath), manifest);
     if (!sameEntries(pending, previous)) writeManifest(manifestPath, pending);
   }
   apply(ops, roots);

@@ -174,6 +174,29 @@ describe("io", () => {
     });
   });
 
+  it("with a failing write, the manifest records both the old and the new tests of a page", () => {
+    const { docs, ops } = brokenShotDir();
+    const manifestPath = join(docs, ".guides.json");
+    const previous = {
+      schemaVersion: 2 as const,
+      pages: ["en/intro.md"],
+      shots: [],
+      tests: { "en/intro.md": ["a.spec.ts > a"] },
+    };
+    const final = {
+      schemaVersion: 2 as const,
+      pages: ["en/intro.md"],
+      shots: [],
+      tests: { "en/intro.md": ["a.spec.ts > a", "b.spec.ts > b"] },
+    };
+    expect(() =>
+      commit({ ops: [...ops], roots: [docs], manifestPath, previous, manifest: final }),
+    ).toThrow();
+    expect(readManifest(manifestPath)?.tests).toEqual({
+      "en/intro.md": ["a.spec.ts > a", "b.spec.ts > b"],
+    });
+  });
+
   it("commit ends with the plan's manifest", () => {
     const docs = join(dir, "docs");
     const manifestPath = join(docs, ".guides.json");
