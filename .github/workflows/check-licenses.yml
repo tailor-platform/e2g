@@ -27,12 +27,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.22.3
+          node-version: 24.24.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - uses: tailor-platform/actions/check-licenses@1c1a451a463770897b3e1987c45df57b27369c8f # v2.9.0
+      - uses: tailor-platform/actions/check-licenses@72e1af9e74b46c146562e34512e295ae047daa8b # v2.12.0
         with:
           license-groups: ${{ vars.CHECK_LICENSES_ALLOWED_LICENSE_GROUPS || 'reciprocal,notice,unencumbered' }}
           additional-licenses: ${{ vars.CHECK_LICENSES_ALLOWED_LICENSES || 'BlueOak-1.0.0,OFL-1.1' }}
