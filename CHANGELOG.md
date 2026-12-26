@@ -1,5 +1,11 @@
 # @tailor-platform/e2g
 
+## 0.5.1
+
+### Patch Changes
+
+- [#30](https://github.com/tailor-platform/e2g/pull/30) [`70c11ad`](https://github.com/tailor-platform/e2g/commit/70c11adc4aed0aadd08c451986a21ab055a4d72b) Thanks [@Qwantime](https://github.com/Qwantime)! - Give emoji two columns in terminal images, as the programs that print them do. Text after an emoji, such as the right border of a table, no longer sits one column too far left.
+
 ## 0.5.0
 
 ### Minor Changes
