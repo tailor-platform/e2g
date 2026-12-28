@@ -1,8 +1,22 @@
 import unicode11 from "@xterm/addon-unicode11";
 import xterm from "@xterm/headless";
 import type { IBufferCell, Terminal as HeadlessTerminal } from "@xterm/headless";
-import { contentWidth, paintedWidth, replaceRow, rowText, type Replacement } from "./replace.js";
-import { bufferToSvg, type Cell, type CellColor, type CellRow } from "./svg.js";
+import {
+  contentWidth,
+  joinMark,
+  paintedWidth,
+  replaceRow,
+  rowText,
+  type Replacement,
+} from "./replace.js";
+import {
+  bufferToSvg,
+  hasNoWidth,
+  isDirectionMark,
+  type Cell,
+  type CellColor,
+  type CellRow,
+} from "./svg.js";
 import type { TerminalTheme } from "./theme.js";
 
 export interface RenderOptions {
@@ -32,10 +46,38 @@ export function createTerminal(
     allowProposedApi: true,
     convertEol: options.convertEol ?? true,
   });
-  // xterm's default widths are from Unicode 6, where an emoji is one column; programs align for two
-  term.loadAddon(new unicode11.Unicode11Addon());
+  // xterm's default widths are from Unicode 6, where an emoji is one column; programs align for two.
+  // The addon registers its own widths and doesn't export them, so they are changed on the way
+  const register = (unicode: UnicodeVersion) =>
+    term.unicode.register(withMarkColumns(term, unicode));
+  new unicode11.Unicode11Addon().activate({ unicode: { register } } as never);
   term.unicode.activeVersion = "11";
   return term;
+}
+
+type UnicodeVersion = Parameters<HeadlessTerminal["unicode"]["register"]>[0];
+
+// Where a direction mark has no letter to join, at the start of a line and after a color change,
+// xterm gives it a cell without a width, or drops it behind the last column. Here it takes one
+// column, and behind the last column it joins the letter there.
+function withMarkColumns(term: HeadlessTerminal, unicode: UnicodeVersion): UnicodeVersion {
+  // The width of a letter, and a bit xterm leaves free, to tell such a mark from a letter
+  const ownColumn = unicode.charProperties(0x20, 0) | 8;
+  // No width, and the lowest bit: xterm puts the character into the cell before the cursor
+  const joined = 1;
+  return {
+    version: unicode.version,
+    wcwidth: (code) => unicode.wcwidth(code),
+    charProperties(code, preceding) {
+      // Nothing joins such a mark. A character without a width behind it is treated the same way
+      const behindMark = preceding === ownColumn || preceding === joined;
+      const properties = unicode.charProperties(code, behindMark ? 0 : preceding);
+      const isMark = behindMark ? hasNoWidth : isDirectionMark;
+      if (code < 0x300 || !isMark(String.fromCodePoint(code))) return properties;
+      if (properties !== unicode.charProperties(code, 0)) return properties;
+      return term.buffer.active.cursorX === term.cols ? joined : ownColumn;
+    },
+  };
 }
 
 function readRow(term: HeadlessTerminal, y: number, scratch: IBufferCell): CellRow {
@@ -92,11 +134,19 @@ function joinRows(term: HeadlessTerminal, ys: number[], rows: CellRow[]): CellRo
 
 // Painted blanks after the text wrap along with it so a colored block survives
 // a replacement that changes the line's length.
-function wrapRow(head: CellRow, tail: CellRow, cols: number): CellRow[] {
+function wrapRow(head: CellRow, tail: CellRow, cols: number, shown: CellRow[]): CellRow[] {
   const rows: CellRow[] = [];
   let current: CellRow = [];
   const painted = paintedWidth(tail);
   for (const cell of [...head, ...tail.slice(0, painted)]) {
+    // A mark behind the last column joins the letter there, as in the terminal. If the terminal
+    // shows one at the start of the next row, the program put it there
+    const next = shown[rows.length + 1]?.[0];
+    const isNext = next && hasNoWidth(next.chars);
+    if (current.length === cols && hasNoWidth(cell.chars) && !isNext) {
+      joinMark(current, cell);
+      continue;
+    }
     if (cell.width !== 0 && current.length + cell.width > cols) {
       while (current.length < cols) current.push(BLANK);
       rows.push(current);
@@ -159,8 +209,8 @@ export function snapshot(
   const lines = groups.map((group) =>
     replaceRow(joinRows(term, group.ys, group.rows), replace, false),
   );
-  const cells = lines.flatMap(({ row, end }) =>
-    wrapRow(row.slice(0, end), row.slice(end), term.cols),
+  const cells = lines.flatMap(({ row, end }, i) =>
+    wrapRow(row.slice(0, end), row.slice(end), term.cols, groups[i]!.rows),
   );
   const text = lines.map(({ row }) => rowText(row.slice(0, contentWidth(row)))).join("\n");
   return { text, svg: bufferToSvg(cells, term.cols, options.theme) };

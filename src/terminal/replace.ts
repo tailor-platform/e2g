@@ -1,4 +1,4 @@
-import type { Cell, CellRow } from "./svg.js";
+import { hasNoWidth, isDirectionMark, type Cell, type CellRow } from "./svg.js";
 
 export type Replacement = [pattern: RegExp | string, replacement: string];
 
@@ -45,26 +45,43 @@ export function paintedWidth(row: CellRow): number {
   return 0;
 }
 
+// The text as String.prototype.replace writes it, and where in the line each of its characters
+// comes from. What the rule writes itself has no place there.
 function expand(
   template: string,
-  match: string,
-  groups: (string | undefined)[],
-  named: Record<string, string> | undefined,
-): string {
-  return template.replace(/\$(\$|&|\d{1,2}|<[^>]*>)/g, (token, key: string) => {
-    if (key === "$") return "$";
-    if (key === "&") return match;
-    // Without named groups String.prototype.replace leaves $<name> as written.
-    if (key.startsWith("<")) return named ? (named[key.slice(1, -1)] ?? "") : token;
-    // As in String.prototype.replace: a group that exists but did not take part
-    // is empty, and $nm falls back to $n followed by m when group nm does not exist.
+  line: string,
+  groups: RegExpIndicesArray,
+): { text: string; places: (number | undefined)[] } {
+  let text = "";
+  const places: (number | undefined)[] = [];
+  const add = (part: string, place?: number) => {
+    text += part;
+    for (let i = 0; i < part.length; i++) places.push(place === undefined ? place : place + i);
+  };
+  // A group that exists but did not take part is empty.
+  const bring = (group: [number, number] | undefined) => {
+    if (group) add(line.slice(...group), group[0]);
+  };
+  let end = 0;
+  template.replace(/\$(\$|&|\d{1,2}|<[^>]*>)/g, (token, key: string, at: number) => {
+    add(template.slice(end, at));
+    end = at + token.length;
     const n = Number(key);
-    if (n >= 1 && n <= groups.length) return groups[n - 1] ?? "";
     const first = Number(key[0]);
-    if (key.length === 2 && first >= 1 && first <= groups.length)
-      return (groups[first - 1] ?? "") + key[1];
+    if (key === "$") add("$");
+    else if (key === "&") bring(groups[0]);
+    // Without named groups $<name> stays as written.
+    else if (key.startsWith("<") && groups.groups) bring(groups.groups[key.slice(1, -1)]);
+    else if (n >= 1 && n < groups.length) bring(groups[n]);
+    // $nm falls back to $n followed by m when group nm does not exist.
+    else if (key.length === 2 && first >= 1 && first < groups.length) {
+      bring(groups[first]);
+      add(key[1]!);
+    } else add(token);
     return token;
   });
+  add(template.slice(end));
+  return { text, places };
 }
 
 const BLANK_CELL: Cell = {
@@ -77,46 +94,99 @@ const BLANK_CELL: Cell = {
   inverse: false,
 };
 
+// Behind a letter a direction mark takes no column, and xterm keeps it in the cell of the letter. A
+// rule can match one without the other, so it gets a cell without a width while the rules run.
+function splitMarks(row: CellRow): Cell[] {
+  const cells: Cell[] = [];
+  let marks = "";
+  row.forEach((cell, i) => {
+    if (cell.chars.length > 1) {
+      const letter = hasNoWidth(cell.chars)
+        ? cell.chars[0]!
+        : cell.chars.split(/[\u061c\u2066-\u2069]/)[0]!;
+      cells.push({ ...cell, chars: letter });
+      marks = cell.chars.slice(letter.length);
+    } else cells.push(cell);
+    // The second half of a wide letter comes first
+    if (cell.width === 2 && row[i + 1]?.width === 0) return;
+    for (const chars of marks) cells.push({ ...cell, chars, width: 0 });
+    marks = "";
+  });
+  return cells;
+}
+
+const hasColumn = (cell: Cell): boolean => cell.width > 0 || cell.chars === "";
+
+// Puts a mark into the cell of the letter before it
+export function joinMark(row: CellRow, { chars }: Cell): void {
+  const letter = row.findLastIndex(({ width }) => width > 0);
+  if (letter >= 0) row[letter] = { ...row[letter]!, chars: row[letter]!.chars + chars };
+}
+
+function joinMarks(cells: Cell[]): CellRow {
+  const row: CellRow = [];
+  for (const cell of cells) {
+    if (hasColumn(cell)) row.push(cell);
+    else joinMark(row, cell);
+  }
+  return row;
+}
+
 interface Span {
   from: number;
   to: number;
   text: string;
+  // The cell that each character of the text comes from. A mark that the rule writes itself stands
+  // for the next such mark in the match that no group brings back
+  cells: (Cell | undefined)[];
 }
 
 function findSpans(
-  row: CellRow,
+  cells: Cell[],
   pattern: RegExp | string,
   replacement: string,
   fixedWidth: boolean,
 ): Span[] {
-  const columnOf: number[] = [];
+  const cellOf: number[] = [];
   let text = "";
-  row.forEach((cell, col) => {
-    if (cell.width === 0) return;
-    for (let i = 0; i < cell.chars.length; i++) columnOf.push(col);
-    text += cell.chars;
+  cells.forEach(({ chars }, index) => {
+    for (let i = 0; i < chars.length; i++) cellOf.push(index);
+    text += chars;
   });
-  columnOf.push(row.length);
+  cellOf.push(cells.length);
 
   const literal = typeof pattern === "string";
   const regex = literal ? new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g") : pattern;
+  // Finds a match again to say where its groups are. The callback below isn't told
+  const located = new RegExp(regex.source, `${regex.flags.replace(/[dgy]/g, "")}dy`);
   const spans: Span[] = [];
   text.replace(regex, (...args: unknown[]) => {
     const match = args[0] as string;
-    const offsetAt = args.findIndex((a, i) => i > 0 && typeof a === "number");
-    const offset = args[offsetAt] as number;
-    const last = args[args.length - 1];
-    const named =
-      typeof last === "object" && last !== null ? (last as Record<string, string>) : undefined;
-    const groups = args.slice(1, offsetAt) as (string | undefined)[];
-    const from = columnOf[offset]!;
-    const to = columnOf[offset + match.length]!;
+    const offset = args.find((arg) => typeof arg === "number") as number;
+    const end = offset + match.length;
+    const from = cellOf[offset]!;
+    const to = cellOf[end]!;
     // An insertion cannot keep columns, so only a variable-width row takes one.
     if (to > from || !fixedWidth) {
+      located.lastIndex = offset;
+      const expanded = literal
+        ? { text: replacement, places: [] }
+        : expand(replacement, text, located.exec(text)!.indices!);
+      const brought = new Set(expanded.places);
+      const marks = Map.groupBy(
+        Array.from(match.split(""), (_, i) => end - 1 - i).filter(
+          (place) => hasNoWidth(text[place]!) && !brought.has(place),
+        ),
+        (place) => text[place]!,
+      );
       spans.push({
         from,
         to,
-        text: literal ? replacement : expand(replacement, match, groups, named),
+        text: expanded.text,
+        cells: Array.from(expanded.text.split(""), (char, i) => {
+          const place = expanded.places[i] ?? marks.get(char)?.pop();
+          return place === undefined ? place : cells[cellOf[place]!];
+        }),
       });
     }
     return match;
@@ -124,12 +194,42 @@ function findSpans(
   return spans;
 }
 
-function cellsFor(text: string, source: (index: number) => Cell, limit: number | null): Cell[] {
+function cellsFor(
+  { text, cells }: Span,
+  source: (index: number) => Cell,
+  limit: number | null,
+  atStart: boolean,
+  markColumns: number,
+): Cell[] {
   const out: Cell[] = [];
+  // Whether each mark had a column in the match, and how many of them did. A new one is undefined
+  const before: (boolean | undefined)[] = [];
+  cells.forEach((cell, i) => {
+    if (hasNoWidth(text[i]!)) before.push(cell && cell.width > 0 && cell.chars[0] === text[i]);
+  });
+  let mark = 0;
+  let kept = before.filter(Boolean).length;
+  // The columns for marks: in a command those they had in the match, on a screen all that would be
+  // blank behind the new text
+  let room = markColumns;
+  if (limit !== null) {
+    room = limit;
+    for (const char of text) if (!isDirectionMark(char)) room -= charWidth(char);
+  }
   let used = 0;
   for (const char of text) {
-    const width = charWidth(char);
-    if (width === 0) continue;
+    let width = charWidth(char);
+    if (hasNoWidth(char)) {
+      // What had a column in the match keeps it, if the letters leave one. A new direction mark
+      // takes a column that is left. On a screen the one at the start of a line is one of them too.
+      const isMark = isDirectionMark(char);
+      const had = before[mark++];
+      width = room > 0 && (had ?? (isMark && room > kept)) ? 1 : 0;
+      if (limit !== null && isMark && atStart && out.length === 0) width = 1;
+      if (!isMark && width === 0) continue;
+      if (had) kept--;
+      room -= width;
+    }
     if (limit !== null && used + width > limit) break;
     const base = source(used);
     out.push({ ...base, chars: char, width });
@@ -151,7 +251,7 @@ export function replaceRow(
   fixedWidth: boolean,
 ): { row: CellRow; end: number } {
   const end = contentWidth(row);
-  let head = row.slice(0, end);
+  let head = splitMarks(row.slice(0, end));
   const tail = row.slice(end);
   for (const [pattern, replacement] of replace) {
     const current = head;
@@ -159,19 +259,28 @@ export function replaceRow(
     if (spans.length === 0) continue;
     // One pass over the spans in order keeps many matches on a long line linear.
     head = [];
+    let atStart = true;
+    const push = (cell: Cell) => {
+      // At the start of a line the terminal gives a mark a column
+      head.push(atStart && hasNoWidth(cell.chars) ? { ...cell, width: 1 } : cell);
+      if (cell.chars !== "") atStart = false;
+    };
     let at = 0;
     for (const span of spans) {
-      for (; at < span.from; at++) head.push(current[at]!);
+      for (; at < span.from; at++) push(current[at]!);
       const insertion = span.to === span.from;
+      const columns = current.slice(span.from, span.to).filter(hasColumn);
       const source = (i: number): Cell =>
         insertion
           ? (current[Math.min(span.from, current.length - 1)] ?? BLANK_CELL)
-          : (current[Math.min(span.from + i, span.to - 1)] ?? current[span.from]!);
-      for (const cell of cellsFor(span.text, source, fixedWidth ? span.to - span.from : null))
-        head.push(cell);
+          : (columns[Math.min(i, columns.length - 1)] ?? current[span.from]!);
+      const limit = fixedWidth ? columns.length : null;
+      const markColumns = columns.filter(({ chars }) => hasNoWidth(chars)).length;
+      for (const cell of cellsFor(span, source, limit, atStart, markColumns)) push(cell);
       at = span.to;
     }
-    for (; at < current.length; at++) head.push(current[at]!);
+    for (; at < current.length; at++) push(current[at]!);
   }
-  return { row: [...head, ...tail], end: head.length };
+  const joined = joinMarks(head);
+  return { row: [...joined, ...tail], end: joined.length };
 }

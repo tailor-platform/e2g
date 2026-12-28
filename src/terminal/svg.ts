@@ -18,6 +18,15 @@ export interface Cell {
 
 export type CellRow = Cell[];
 
+// U+061C and U+2066 to U+2069, the direction marks that lost their column when the terminal
+// switched to Unicode 11.
+export const isDirectionMark = (chars: string): boolean => /^[\u061c\u2066-\u2069]/.test(chars);
+
+// Also accents and U+200B to U+200F, which never had a column. A cell starts with one of those only
+// behind a mark that has a column.
+export const hasNoWidth = (chars: string): boolean =>
+  /^[\u0300-\u036f\u061c\u200b-\u200f\u2066-\u2069]/.test(chars);
+
 const FONT_SIZE = 16;
 const CELL_WIDTH = 9.6;
 const CELL_HEIGHT = 20;
@@ -90,6 +99,7 @@ function backgrounds(row: CellRow, y: number): string[] {
 interface Run {
   start: number;
   cols: number;
+  marks: string;
   text: string;
   wide: boolean;
   fg: string;
@@ -102,8 +112,15 @@ interface Run {
 function runs(row: CellRow): Run[] {
   const grouped: Run[] = [];
   let open: Run | null = null;
+  let marks = "";
   row.forEach((cell, x) => {
     if (cell.width === 0) return;
+    // A direction mark with a column of its own leaves it blank and goes with the text behind it
+    if (hasNoWidth(cell.chars)) {
+      marks += cell.chars;
+      open = null;
+      return;
+    }
     const { fg } = resolve(cell);
     const wide = cell.width === 2;
     if (
@@ -120,6 +137,7 @@ function runs(row: CellRow): Run[] {
     open = {
       start: x,
       cols: cell.width,
+      marks,
       text: cell.chars,
       wide,
       fg,
@@ -127,6 +145,7 @@ function runs(row: CellRow): Run[] {
       underline: cell.underline,
     };
     grouped.push(open);
+    marks = "";
   });
   // Edge blanks carry no ink; trimming them keeps underlines off blanks. They
   // are counted in cells, since a wide blank such as U+3000 spans two columns.
@@ -141,7 +160,7 @@ function runs(row: CellRow): Run[] {
     return [
       {
         ...run,
-        text: chars.slice(from, to).join(""),
+        text: run.marks + chars.slice(from, to).join(""),
         start: run.start + from * cell,
         cols: run.cols - (from + chars.length - to) * cell,
       },
